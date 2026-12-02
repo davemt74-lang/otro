@@ -11,9 +11,9 @@ from s31_bench import COMMANDS,SerialBench,operation_succeeded,report,safe_repor
 class BenchGUI(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title('VP3 Screen + Camera Bench v0.2.0')
+        self.title('VP3 Screen + Camera Bench v0.3.0')
         self.geometry('790x575');self.minsize(610,480)
-        self.busy=False;self.current=None;self.last_report=None
+        self.busy=False;self.current=None;self.last_report=None;self.closing=False;self.close_cancelled=False
         self.port=tk.StringVar();self.status=tk.StringVar(value='No device tested. Physical acceptance unverified.')
         p=ttk.Frame(self,padding=12);p.pack(fill='x')
         ttk.Label(p,text='Explicit USB UART port:').pack(side='left')
@@ -36,7 +36,20 @@ class BenchGUI(tk.Tk):
         foot=ttk.Frame(self,padding=12);foot.pack(fill='x')
         ttk.Button(foot,text='Export latest diagnostic report',command=self.export).pack(side='left')
         ttk.Label(foot,textvariable=self.status,wraplength=490).pack(side='right')
+        self.protocol("WM_DELETE_WINDOW",self.close_requested)
         self.refresh_ports()
+    def close_requested(self):
+        if not self.busy:self.destroy();return
+        self.closing=True;self.close_cancelled=False
+        self.status.set("Closing: requesting Cancel and waiting for the terminal response")
+        self.poll_close()
+    def poll_close(self):
+        if not self.busy:self.destroy();return
+        if self.current and self.current.boot and not self.close_cancelled:
+            self.close_cancelled=True
+            try:self.current.cancel()
+            except Exception as exc:self.log_line(f"Cancel outcome unverified: {exc}")
+        self.after(100,self.poll_close)
     def refresh_ports(self):
         try:
             from serial.tools.list_ports import comports
@@ -67,7 +80,8 @@ class BenchGUI(tk.Tk):
                 with SerialBench(port,timeout=12) as session:
                     self.current=session
                     records=session.execute(command)
-            except Exception as exc:error=str(exc)
+            except Exception as exc:
+                records=getattr(exc,"records",records);error=str(exc)
             finally:self.current=None
             self.after(0,lambda:self.finish(port,command,records,error))
         threading.Thread(target=worker,daemon=True).start()

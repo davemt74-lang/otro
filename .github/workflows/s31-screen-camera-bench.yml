@@ -24,6 +24,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m pip install pyserial==3.5
       - name: Test local host protocol and source safety
         run: python -m unittest discover -s tests/s31-screen-camera -v
       - name: Compile protocol C with sanitizers
@@ -31,6 +32,10 @@ jobs:
           gcc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
             hardware/s31-screen-camera/main/s31_core.c tests/s31-screen-camera/test_core.c -Ihardware/s31-screen-camera/main -o /tmp/s31-core-test
           /tmp/s31-core-test
+          gcc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
+            tests/s31-screen-camera/test_firmware.c hardware/s31-screen-camera/main/s31_core.c \
+            -Itests/s31-screen-camera -Ihardware/s31-screen-camera/main -o /tmp/s31-firmware-test
+          /tmp/s31-firmware-test
   protocol-windows:
     runs-on: windows-2022
     steps:
@@ -61,10 +66,12 @@ jobs:
           test -s build/partition_table/partition-table.bin
           test -s build/vp3_s31_screen_camera_bench.bin
           python - <<'PY'
-          import json, pathlib
+          import json, pathlib, re
           p=pathlib.Path('build/project_description.json')
           j=json.loads(p.read_text())
           assert j['target']=='esp32s31',j
+          version=re.search(r'#define S31_VERSION \"([^\"]+)\"',pathlib.Path('main/s31_core.h').read_text()).group(1)
+          assert j['project_version']==version,j
           print('Firmware built for:',j['target'])
           PY
       - uses: actions/upload-artifact@v4
@@ -77,3 +84,5 @@ jobs:
             hardware/s31-screen-camera/build/vp3_s31_screen_camera_bench.bin
             hardware/s31-screen-camera/build/flasher_args.json
             hardware/s31-screen-camera/build/project_description.json
+            hardware/s31-screen-camera/dependencies.lock
+            hardware/s31-screen-camera/sdkconfig

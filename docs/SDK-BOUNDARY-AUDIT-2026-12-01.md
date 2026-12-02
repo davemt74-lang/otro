@@ -1,0 +1,50 @@
+# SDK bench boundary review — 2026-12-01 (Phoenix)
+
+Canonical cross-repository findings and scores are maintained in
+[Cloud connected-devices documentation](https://github.com/davemt74-lang/software/tree/main/docs/connected-devices).
+This change repairs verified S31 local-bench defects, not production enrollment.
+
+Reproduced before repair: media sent without a compatible board handshake;
+error-containing report still marked successful; arbitrary STATUS accepted;
+non-frame-aligned/incomplete PCM counts accepted. Four regression tests failed.
+The v2 firmware advertised a boot nonce but requests never checked it. Camera
+copying used mapped capacity instead of bytesused and ignored row stride.
+Preview cleanup lock failure could abandon an existing canvas/frame. Audio
+close failures were ignored, and Cancel did not provide a quiescence receipt.
+
+Repair: paired v0.3.0 firmware/v3 host, strict boot/monotonic-command fences,
+no mutation retry, bounded host reads, exact diagnostic verdicts, validated
+camera payload/stride/pixel pairs, one-lock preview replacement, RAM clearing,
+explicit idle I2S shutdown and amplifier-off checks, checked codec close and
+operation deadlines, terminal cancellation results, and GUI close cancellation.
+Media and credentials are never uploaded by this bench.
+
+Local evidence: 35 Python tests, including a real pyserial PTY conversation with
+compiled actual parser/main.c operation paths and hardware-only doubles; native
+C core bounds/fence tests and actual main.c lifecycle/failure tests pass under
+AddressSanitizer/UBSan. The host requires detect_leaks=0 under this executor's
+ptrace; hosted Linux retains LeakSanitizer. Existing Audio Starter host/package/
+distribution suites pass 24/20/6 with pinned pyserial 3.5/esptool 4.8.1.
+Hosted IDF compilation and Windows checks must pass on the final PR revision.
+No physical board, camera, microphone or speaker acceptance is asserted.
+
+PR #388 was independently reviewed and merged at
+`df795898f6769e75b06c57800d59fbb0f3d11ab2`; its reviewed head was
+`636eabb1cdbaa08fba6175aeb0f253bb318b0510`, with 10 successful hosted jobs.
+
+Remaining production gaps: persistent authenticated kit enrollment bound to a
+purchased unit, credentials/rotation/revocation, production transport for real
+kit media, current device permission enforcement, signed update/rollback trust,
+and per-kit authenticated Tracky lifecycle reporting. HomeServer's existing
+vp3-hw-v1 controller and PortAudio desktop backend are separate from both bench
+protocols. A HomeServer heartbeat never authenticates or proves an embedded kit.
+Do not promote this repair to a full-system 10/10.
+
+Additional artifact finding: the actual PR #388 build's app descriptor and
+project_description.json reported version `1`, while the wire claimed 0.2.0.
+CMake now derives PROJECT_VER from the canonical S31_VERSION, and the hosted
+build asserts that identity. PR #388 artifact ZIP SHA256 was independently
+checked: 57cda0c93c7ac0398f17b11e263db1b1549ec3207d553478e8e0fbb5fad6a37b.
+The extracted actual binaries target chip ID 32 with DIO/16MB/80MHz and the
+generated 0x2000/0x8000/0x10000 map. This does not authenticate a distribution
+or establish physical acceptance.

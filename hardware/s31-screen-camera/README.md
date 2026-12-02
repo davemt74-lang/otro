@@ -1,4 +1,4 @@
-# VP3 Screen + Camera Starter SDK — S31 Korvo v0.2.0
+# VP3 Screen + Camera Starter SDK — S31 Korvo v0.3.0
 
 **Target:** Espressif ESP32-S31-Korvo-1 **V1.1** only, ESP32-S31-WROOM-3. The board uses a dual microphone ES8389 codec, 4.3-inch 800 × 480 RGB touchscreen (GT1151), and a DVP camera (OV3660 or SC101IOT by hardware lot). This **local USB bench** is not a production installer, firmware attestation, or a cloud-connected SDK.
 
@@ -9,7 +9,7 @@
 - Camera initializes without capturing a frame. `CAMERA_SHOT` explicitly captures **one still frame**, copies it to local RAM and previews it on the LCD. `CAMERA_OFF` clears the preview. No frames are sent to the host.
 - Audio initializes ES8389. `AUDIO_RECORD` records up to **3 seconds** of **16 kHz / 16-bit mono** PCM to RAM, `AUDIO_PLAY` plays the latest clip, `AUDIO_TONE` plays a low-volume test tone, and `AUDIO_CLEAR` discards the clip. There is no external audio file or network transfer.
 - `CANCEL` requests stop of active capture/record/play. Acknowledgment is not the same as quiescence; the test tool awaits terminal results.
-- USB/UART wire protocol `vp3.s31-bench.v2` has request correlation IDs, per-boot nonce and strict message parsing. These **are not authentication credentials**. No HomeServer/Tracky telemetry is reported as proven.
+- USB/UART wire protocol `vp3.s31-bench.v3` has request correlation IDs, 128-bit per-boot nonce, monotonic mutation sequence and strict message parsing. These **are not authentication credentials**. No HomeServer/Tracky telemetry is reported as proven.
 
 ## Building and flashing
 
@@ -26,3 +26,25 @@
 Pending product SDK work: authenticated device enrollment tied to the purchased installation, source-bound HomeServer media and voice gateway, signed firmware distribution, video streaming with privacy policy, over-the-air updates/recovery and Tracky device logs. These items are not silently assigned a 10/10 score by bench CI.
 
 Official source references: https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s31/esp32-s31-korvo-1/user_guide.html ; https://components.espressif.com/components/espressif/esp32_s31_korvo_1/versions/1.1.0 ; https://developer.espressif.com/hardware/esp32s31/
+
+## v0.3 audit fixes and compatibility
+
+Use the v0.3.0 firmware and v3 host together. The host rejects v2/unknown firmware
+before issuing media commands. HELLO is read-only; every other request must carry
+the current boot ID, and mutations consume the next sequence even when rejected
+by busy/readiness checks. Every response includes the boot ID. Lost mutation
+responses are never automatically replayed. These local anti-replay fences
+provide **no authenticated production-device identity**.
+
+Camera copying validates bytes actually used, mapped length, dimensions and row
+stride; UYVY requires complete pixel pairs. Preview replacement holds one LVGL
+lock. Failed cleanup is reported and blocks further media operations until reset.
+Stop/CANCEL acknowledgement does not establish quiescence; a separate terminal
+response follows verified shutdown. Audio clear/cancel zeroes the RAM buffer.
+The shared I2S interface is disabled at idle, with the speaker amplifier off; this
+is not a physical microphone power-disconnect guarantee. A four-second operation
+deadline is checked between vendor codec calls; vendor I/O/control-call bounds
+and physical cancellation latency must still be measured on the pinned hardware.
+
+Host-based firmware tests exercise the actual main.c operation paths with hardware
+doubles. They do not establish LCD, sensor, acoustic or electrical acceptance.
