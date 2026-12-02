@@ -42,6 +42,7 @@ static bool fake_read_fail=false,fake_cancel_on_read=false;
 static int fake_label_fail_at=0,fake_label_calls=0;
 static bool fake_screen_missing=false;
 static unsigned fake_reads=0,fake_writes=0,fake_captures=0,fake_deletes=0,fake_unmaps=0,fake_mutes=0;
+static unsigned fake_codec_opens=0;
 static size_t fake_bytes_used=80*80*2;
 static uint32_t fake_stride=160;
 static int64_t fake_time=0;
@@ -75,7 +76,7 @@ static void *bsp_audio_codec_speaker_init(void){return (void*)1;}
 static void *bsp_audio_codec_microphone_init(void){return (void*)2;}
 static int esp_codec_dev_set_out_vol(void *p,int vol){(void)p;(void)vol;return ESP_OK;}
 static int esp_codec_dev_set_in_gain(void *p,float gain){(void)p;(void)gain;return ESP_OK;}
-static int esp_codec_dev_open(void *p,esp_codec_dev_sample_info_t *f){(void)p;(void)f;return ESP_OK;}
+static int esp_codec_dev_open(void *p,esp_codec_dev_sample_info_t *f){(void)p;(void)f;fake_codec_opens++;return ESP_OK;}
 static void fake_read_hook(void);
 static int esp_codec_dev_read(void *p,void *data,size_t n){
     (void)p;fake_reads++;memset(data,0x77,n);fake_time+=20000;

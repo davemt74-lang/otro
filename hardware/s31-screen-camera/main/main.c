@@ -161,6 +161,7 @@ static bool show_frame(uint8_t *next,size_t size,uint32_t w,uint32_t h) {
     return canvas!=NULL;
 }
 static void camera_shot(const char *req) {
+    if (cancel_requested) {event(req,"CAMERA_SHOT","cancelled");return;}
     if (!camera_ready||!display_ready) {event(req,"CAMERA_SHOT","error=not_ready");return;}
     if (!release_frame()) {fault=true;event(req,"CAMERA_SHOT","error=preview_cleanup");return;}
     int fd=open(BSP_CAMERA_DEVICE,O_RDONLY|O_NONBLOCK);
@@ -185,6 +186,7 @@ static void camera_shot(const char *req) {
         if (ioctl(fd,VIDIOC_QBUF,&b)!=0)goto cleanup;
     }
     int type=V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    if (cancel_requested) goto cleanup;
     if (ioctl(fd,VIDIOC_STREAMON,&type)!=0)goto cleanup;
     streaming=true;
     int64_t until=esp_timer_get_time()+(int64_t)VIDEO_WAIT_MS*1000;
@@ -242,8 +244,8 @@ static void audio_task(void *context) {
     int64_t deadline=esp_timer_get_time()+4000000;
     if (!strcmp(cmd,"AUDIO_RECORD")) {
         clear_clip();
-        if (!clip) clip=heap_caps_malloc(AUDIO_SIZE,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-        if (clip && esp_codec_dev_open(microphone,(esp_codec_dev_sample_info_t*)&format)==ESP_OK) {
+        if (!clip&&!cancel_requested) clip=heap_caps_malloc(AUDIO_SIZE,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        if (!cancel_requested && clip && esp_codec_dev_open(microphone,(esp_codec_dev_sample_info_t*)&format)==ESP_OK) {
             ret=ESP_OK;
             while(!cancel_requested&&clip_len+CHUNK<=AUDIO_SIZE&&esp_timer_get_time()<deadline){
                 if(esp_codec_dev_read(microphone,clip+clip_len,CHUNK)!=ESP_OK){ret=ESP_FAIL;break;}
@@ -254,7 +256,7 @@ static void audio_task(void *context) {
         }
         if(cancel_requested||ret!=ESP_OK)clear_clip();
     } else if (!strcmp(cmd,"AUDIO_PLAY") || !strcmp(cmd,"AUDIO_TONE")) {
-        if (!strcmp(cmd,"AUDIO_TONE")||clip_len>0) {
+        if (!cancel_requested && (!strcmp(cmd,"AUDIO_TONE")||clip_len>0)) {
             if(esp_codec_dev_open(speaker,(esp_codec_dev_sample_info_t*)&format)==ESP_OK){
                 ret=ESP_OK;
                 if(!strcmp(cmd,"AUDIO_TONE")){

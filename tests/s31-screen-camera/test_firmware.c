@@ -6,7 +6,7 @@ static void reset_fixture(void) {
     fake_close_fail=false;fake_streamoff_fail=false;fake_canvas_fail=false;fake_task_fail=false;
     fake_cancel_on_read=false;fake_read_fail=false;
     fake_label_fail_at=fake_label_calls=0;fake_screen_missing=false;
-    fake_reads=fake_writes=fake_captures=fake_deletes=fake_unmaps=0;
+    fake_reads=fake_writes=fake_captures=fake_deletes=fake_unmaps=fake_codec_opens=0;
     fake_time=0;fake_bytes_used=80*80*2;fake_stride=160;
     fake_log[0]=0;fake_log_size=0;fake_job=NULL;fake_job_arg=NULL;
     busy=false;cancel_requested=false;fault=false;seq=last_command=0;
@@ -30,6 +30,13 @@ int main(void) {
     fake_screen_missing=true;screen_init();assert(!display_ready&&!touch_ready&&fake_label_calls==0);
     reset_fixture();display_ready=touch_ready=false;status_label=NULL;
     screen_init();assert(display_ready&&touch_ready&&status_label);
+    const char *cancel_before_start[]={"AUDIO_RECORD","AUDIO_TONE","CAMERA_SHOT"};
+    for(size_t i=0;i<sizeof(cancel_before_start)/sizeof(cancel_before_start[0]);i++) {
+        reset_fixture();process(cancel_before_start[i],"START001");assert(busy);
+        process("CANCEL","CANCEL01");run_job();
+        assert(!busy&&!fault&&!fake_codec_opens&&!fake_captures&&!fake_reads&&!fake_writes);
+        assert(strstr(fake_log,"cancelled")&&strstr(fake_log,"quiescent"));
+    }
     reset_fixture();process("HELLO","HELLO001");process("STATUS","STATUS01");
     assert(fake_reads==0&&fake_writes==0&&fake_captures==0);
     assert(strstr(fake_log,"board=espressif.s31-korvo-1.1_1;firmware=0.3.1;last=0"));

@@ -86,3 +86,7 @@ Run `python tools/s31_gui.py` for local tests. Verification does not operate har
 Display initialization now rejects missing screens and failed label allocation
 without calling LVGL with a null object or enabling an unusable touch test.
 Actual startup allocation failures are tested in the compiled firmware harness.
+
+A cancellation accepted before a queued worker starts prevents codec opening
+and camera STREAMON. Cancellation during a vendor call remains bounded by that
+call's hardware behavior and must be measured during physical acceptance.

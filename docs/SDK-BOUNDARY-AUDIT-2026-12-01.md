@@ -86,3 +86,10 @@ Independent Audio Starter rerun: pinned upstream cJSON commit
 `acc76239bee01d8e9c858ae2cab296704e52d916`; 125 real controller/parser
 assertions pass under ASan/UBSan. Host, package and distribution suites pass
 24/20/6. This does not imply physical sensor or production integration acceptance.
+
+A further start/cancel race was independently reproduced: an accepted operation
+cancelled before its worker ran still opened the microphone/speaker or started
+video capture. The actual firmware now checks cancellation before media opens
+and immediately before STREAMON. Compiled lifecycle regressions assert zero codec
+opens, captures, reads and writes when cancellation wins before worker execution;
+terminal cancellation and quiescence receipts remain required.
