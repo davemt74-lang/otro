@@ -75,4 +75,21 @@ class CancelHandshake(unittest.TestCase):
             self.assertTrue(session.uncertain)
             self.assertEqual(session.device.commands(),['HELLO','CANCEL'])
 
+    def test_status_started_before_a_failed_cancel_cannot_clear_uncertainty(self):
+        class StatusAndPartial(CompatibleWire):
+            def write(self,raw):
+                count=super().write(raw)
+                if b'|STATUS|' in raw:
+                    self.buffer=self.buffer.replace(b'|complete\n',b'|display=1;touch=1;audio=1;camera=1;busy=0;clip=0;last=0;fault=0\n')
+                return count-1 if b'|CANCEL|' in raw else count
+        with m.SerialBench('COM9',.2,StatusAndPartial) as session:
+            session.execute('HELLO')
+            def failed_cancel():
+                try:session.cancel()
+                except m.ProtocolError:pass
+            session.device.on_read=failed_cancel
+            session.execute('STATUS')
+            self.assertTrue(session.uncertain)
+            self.assertEqual(session.command_sequence,1)
+
 if __name__=='__main__':unittest.main()

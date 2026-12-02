@@ -93,6 +93,7 @@ class SerialBench:
         self.boot=None;self.command_sequence=0;self.last_event=-1;self.uncertain=False
         self.cancel_requested=threading.Event();self.cancel_request_id=None
         self.cancel_records=[];self.cancel_write_error=None
+        self.mutation_revision=0
     def __enter__(self):
         if self.factory is None:
             from serial import Serial
@@ -119,6 +120,7 @@ class SerialBench:
                     if self.uncertain:raise ProtocolError('Read STATUS to reconcile before another command; no automatic retry')
                     if self.command_sequence>=2147483647:raise ProtocolError('Command sequence exhausted; reset and reconnect')
                     self.command_sequence+=1
+                    self.mutation_revision+=1
                 number=0 if command in READONLY else self.command_sequence
                 wire=f'REQ|{req}|{command}|{self.boot}|{number}\n'
             data=wire.encode('ascii')
@@ -155,9 +157,11 @@ class SerialBench:
                 self.buffer.clear();self.discard=True
         return None
     def _exchange(self,command):
-        req=self.id_factory();self.write(command,req)
-        return self._response(command,req)
-    def _response(self,command,req):
+        req=self.id_factory()
+        with self.lock:
+            self.write(command,req);revision=self.mutation_revision
+        return self._response(command,req,revision)
+    def _response(self,command,req,revision=None):
         records=list(self.cancel_records) if command=='CANCEL' else []
         if records and any(is_terminal(command,event) for event in records):return records
         deadline=time.monotonic()+self.timeout
@@ -178,9 +182,16 @@ class SerialBench:
                 if command=='HELLO':
                     details=hello_details(event['result'])
                     if not details:raise ProtocolError('Incompatible board, firmware or HELLO response',records)
-                    self.boot=event['boot_id'];self.command_sequence=int(details['last']);self.uncertain=False
+                    with self.lock:
+                        self.boot=event['boot_id']
+                        if revision==self.mutation_revision:
+                            self.command_sequence=int(details['last']);self.uncertain=False
                 elif command=='STATUS' and operation_succeeded(command,records):
-                    self.command_sequence=int(fields(event['result'])['last']);self.uncertain=False
+                    # A read started before another write cannot reconcile
+                    # that later mutation or roll its sequence backward.
+                    with self.lock:
+                        if revision==self.mutation_revision:
+                            self.command_sequence=int(fields(event['result'])['last']);self.uncertain=False
                 return records
         self.uncertain=True
         raise ProtocolError(f'No terminal {command} response; outcome unknown; never automatically replay a command',records)
