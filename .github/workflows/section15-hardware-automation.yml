@@ -2,6 +2,7 @@ name: Section 15 Hardware and Device Automation
 
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
     paths:
       - 'app/services/room_device_automation.py'
       - 'app/services/hardware_adapters.py'
