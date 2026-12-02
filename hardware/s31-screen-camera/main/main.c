@@ -59,7 +59,7 @@ static void touch_cb(lv_event_t *ev) {
 }
 static void screen_init(void) {
     lv_display_t *disp=bsp_display_start();
-    if (!disp) {event("BOOT","DISPLAY","error");return;}
+    if (!disp) {event("BOOT00","DISPLAY","error");return;}
     if (bsp_display_lock(1000)) {
         lv_obj_t *root=lv_screen_active();
         lv_obj_set_style_bg_color(root,lv_color_hex(0x15263B),0);
@@ -77,11 +77,11 @@ static void screen_init(void) {
     }
     bsp_display_backlight_on();
     touch_ready=bsp_display_get_input_dev()!=NULL;
-    event("BOOT","DISPLAY",display_ready?"initialized":"error");
-    event("BOOT","TOUCH",touch_ready?"initialized":"error");
+    event("BOOT00","DISPLAY",display_ready?"initialized":"error");
+    event("BOOT00","TOUCH",touch_ready?"initialized":"error");
 }
 static void audio_init(void) {
-    if (bsp_audio_init(NULL)!=ESP_OK) {event("BOOT","AUDIO","error");return;}
+    if (bsp_audio_init(NULL)!=ESP_OK) {event("BOOT00","AUDIO","error");return;}
     speaker=bsp_audio_codec_speaker_init();
     microphone=bsp_audio_codec_microphone_init();
     audio_ready=(speaker!=NULL&&microphone!=NULL);
@@ -89,11 +89,11 @@ static void audio_init(void) {
         esp_codec_dev_set_out_vol(speaker,35);
         esp_codec_dev_set_in_gain(microphone,35.0f);
     }
-    event("BOOT","AUDIO",audio_ready?"initialized":"error");
+    event("BOOT00","AUDIO",audio_ready?"initialized":"error");
 }
 static void camera_init(void) {
     camera_ready=(bsp_camera_start(NULL)==ESP_OK);
-    event("BOOT","CAMERA",camera_ready?"initialized":"error");
+    event("BOOT00","CAMERA",camera_ready?"initialized":"error");
 }
 static void release_frame(void) {
     if (display_ready) {
@@ -285,19 +285,19 @@ void camera_task(void *arg) {
 void app_main(void) {
     setvbuf(stdout,NULL,_IONBF,0);
     boot_id=esp_random();
-    event("BOOT","BOOT","starting");
-    if(bsp_i2c_init()!=ESP_OK)event("BOOT","I2C","error");
+    event("BOOT00","BOOT","starting");
+    if(bsp_i2c_init()!=ESP_OK)event("BOOT00","I2C","error");
     screen_init();audio_init();camera_init();
-    event("BOOT","BOOT","ready_local_only");
+    event("BOOT00","BOOT","ready_local_only");
     char line[S31_LINE_MAX+1];size_t len=0;bool overflow=false;
     while(true){
         int ch=getchar();
         if(ch<0){vTaskDelay(pdMS_TO_TICKS(10));continue;}
         if(ch=='\r'||ch=='\n'){
-            if(overflow)event("BOOT","ERROR","line_too_long");
+            if(overflow)event("BOOT00","ERROR","line_too_long");
             else if(len){line[len]=0;char id[S31_REQUEST_MAX+1],command[32];
                 if(s31_parse_request(line,id,command))process(command,id);
-                else event("BOOT","ERROR","invalid_request");
+                else event("BOOT00","ERROR","invalid_request");
             }
             len=0;overflow=false;
         } else if(ch>=32&&ch<=126){
