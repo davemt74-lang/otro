@@ -16,6 +16,7 @@ class BenchGUI(tk.Tk):
         self.title('VP3 Screen + Camera Bench v0.3.1')
         self.geometry('790x575');self.minsize(610,480)
         self.busy=False;self.current=None;self.last_report=None;self.closing=False;self.close_cancelled=False
+        self.cancel_intent=threading.Event()
         self.port=tk.StringVar();self.status=tk.StringVar(value='No device tested. Physical acceptance unverified.')
         p=ttk.Frame(self,padding=12);p.pack(fill='x')
         ttk.Label(p,text='Explicit USB UART port:').pack(side='left')
@@ -43,11 +44,12 @@ class BenchGUI(tk.Tk):
     def close_requested(self):
         if not self.busy:self.destroy();return
         self.closing=True;self.close_cancelled=False
+        self.cancel_intent.set()
         self.status.set("Closing: requesting Cancel and waiting for the terminal response")
         self.poll_close()
     def poll_close(self):
         if not self.busy:self.destroy();return
-        if self.current and self.current.boot and not self.close_cancelled:
+        if self.current and not self.close_cancelled:
             self.close_cancelled=True
             try:self.current.cancel()
             except Exception as exc:self.log_line(f"Cancel outcome unverified: {exc}")
@@ -65,22 +67,27 @@ class BenchGUI(tk.Tk):
         self.log.configure(state='normal');self.log.insert('end',message+'\n');self.log.see('end');self.log.configure(state='disabled')
     def start(self,command):
         if command=='CANCEL':
+            self.cancel_intent.set()
             if self.current:
-                try:self.current.cancel();self.log_line('CANCEL requested; awaiting the operation terminal event')
+                try:
+                    sent=self.current.cancel()
+                    self.log_line('CANCEL sent; awaiting the terminal event' if sent else 'CANCEL queued until a compatible handshake; no new media will dispatch')
                 except Exception as exc:self.log_line(f'Cannot cancel: {exc}')
             return
         if self.busy:return
         port=self.port.get()
         if not port:messagebox.showwarning('Select port','Choose the correct USB UART port first');return
-        self.busy=True;self.ports.configure(state='disabled')
+        self.cancel_intent.clear();self.busy=True;self.ports.configure(state='disabled')
         for b in self.controls:b.configure(state='disabled')
         self.cancel_button.configure(state='normal')
         self.status.set(f'{command}: processing')
         def worker():
             records=[];error=None
             try:
+                if self.cancel_intent.is_set():raise RuntimeError('Cancelled before opening the serial port; no media dispatched')
                 with SerialBench(port,timeout=12) as session:
                     self.current=session
+                    if self.cancel_intent.is_set():session.cancel()
                     records=session.execute(command)
             except Exception as exc:
                 records=getattr(exc,"records",records);error=str(exc)

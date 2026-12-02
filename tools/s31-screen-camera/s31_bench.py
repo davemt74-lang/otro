@@ -18,6 +18,7 @@ COMMANDS=("HELLO","STATUS","SCREEN_TEST","TOUCH_TEST","CAMERA_SHOT","CAMERA_OFF"
           "AUDIO_RECORD","AUDIO_PLAY","AUDIO_TONE","AUDIO_CLEAR","CANCEL","HELP")
 ASYNC={"CAMERA_SHOT","AUDIO_RECORD","AUDIO_PLAY","AUDIO_TONE"}
 READONLY={"HELLO","STATUS","HELP"}
+STOP_COMMANDS={"CANCEL","CAMERA_OFF","AUDIO_CLEAR"}
 WIRE_RE=re.compile(r"VP3\|vp3\.s31-bench\.v3\|([A-F0-9]{32})\|([A-Z0-9_-]{6,20})\|([A-Z_]{2,31})\|([0-9]{1,10})\|([A-Za-z0-9_=;,.-]{1,179})",re.ASCII)
 MAX_LINE=380
 
@@ -88,8 +89,10 @@ class SerialBench:
         if not (0.2<=timeout<=30):raise ValueError('timeout out of range')
         self.port=port;self.timeout=timeout;self.factory=serial_factory
         self.id_factory=id_factory or (lambda:uuid.uuid4().hex[:16].upper())
-        self.device=None;self.lock=threading.Lock();self.buffer=bytearray();self.discard=False
+        self.device=None;self.lock=threading.RLock();self.buffer=bytearray();self.discard=False
         self.boot=None;self.command_sequence=0;self.last_event=-1;self.uncertain=False
+        self.cancel_requested=threading.Event();self.cancel_request_id=None
+        self.cancel_records=[];self.cancel_write_error=None
     def __enter__(self):
         if self.factory is None:
             from serial import Serial
@@ -107,6 +110,8 @@ class SerialBench:
         if not re.fullmatch(r'[A-Z0-9_-]{6,20}',req):raise ValueError('Invalid request id')
         with self.lock:
             if not self.device:raise ProtocolError('Serial port is closed')
+            if self.cancel_requested.is_set() and command not in READONLY|STOP_COMMANDS:
+                raise ProtocolError('Cancellation is latched; open a fresh bench session before new media or actions')
             if command=='HELLO':wire=f'REQ|{req}|HELLO\n'
             else:
                 if self.boot is None:raise ProtocolError('A compatible current HELLO is required')
@@ -122,7 +127,20 @@ class SerialBench:
             except Exception:
                 self.uncertain=True;raise
     def cancel(self):
-        self.write('CANCEL',self.id_factory())
+        # Retain user intent even before HELLO identifies a compatible board.
+        # One request ID is reserved before writing, so concurrent/late callers
+        # never replay a cancellation after an uncertain transport outcome.
+        self.cancel_requested.set()
+        with self.lock:
+            if self.cancel_write_error is not None:
+                raise ProtocolError('CANCEL write outcome is unknown; no automatic retry') from self.cancel_write_error
+            if not self.device or self.boot is None:return False
+            if self.cancel_request_id is None:
+                self.cancel_request_id=self.id_factory()
+                try:self.write('CANCEL',self.cancel_request_id)
+                except Exception as exc:
+                    self.cancel_write_error=exc;raise
+            return True
     def _line(self,deadline):
         while time.monotonic()<deadline:
             if b'\n' in self.buffer:
@@ -138,15 +156,22 @@ class SerialBench:
         return None
     def _exchange(self,command):
         req=self.id_factory();self.write(command,req)
-        records=[];deadline=time.monotonic()+self.timeout
+        return self._response(command,req)
+    def _response(self,command,req):
+        records=list(self.cancel_records) if command=='CANCEL' else []
+        if records and any(is_terminal(command,event) for event in records):return records
+        deadline=time.monotonic()+self.timeout
         while time.monotonic()<deadline:
             event=parse(self._line(deadline))
             if not event:continue
             if self.boot is not None and event['boot_id']!=self.boot:
                 self.boot=None;self.uncertain=True
                 raise ProtocolError('Device restarted; reconnect and review its new session',records)
-            if event['request_id']!=req:continue
             if self.boot is not None and event['sequence']<=self.last_event:continue
+            if event['request_id']==self.cancel_request_id and event['event']=='CANCEL':
+                self.cancel_records.append(event)
+                if len(self.cancel_records)>500:raise ProtocolError('CANCEL response event limit exceeded',self.cancel_records)
+            if event['request_id']!=req:continue
             self.last_event=event['sequence'];records.append(event)
             if len(records)>500:raise ProtocolError('Response event limit exceeded',records)
             if is_terminal(command,event):
@@ -163,6 +188,13 @@ class SerialBench:
         if command not in COMMANDS:raise ValueError('Unknown command')
         if not self.device:raise ProtocolError('Port not connected')
         if command!='HELLO' and self.boot is None:self._exchange('HELLO')
+        if command=='CANCEL':
+            self.cancel()
+            return self._response('CANCEL',self.cancel_request_id)
+        if self.cancel_requested.is_set() and command not in READONLY|STOP_COMMANDS:
+            self.cancel()
+            records=self._response('CANCEL',self.cancel_request_id)
+            raise ProtocolError('Operation cancelled before dispatch; open a fresh bench session before new media',records)
         return self._exchange(command)
 
 def safe_report_write(path:Path,payload:dict)->None:

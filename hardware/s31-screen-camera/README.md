@@ -90,3 +90,12 @@ Actual startup allocation failures are tested in the compiled firmware harness.
 A cancellation accepted before a queued worker starts prevents codec opening
 and camera STREAMON. Cancellation during a vendor call remains bounded by that
 call's hardware behavior and must be measured during physical acceptance.
+
+Host Cancel intent is latched even before or during HELLO, including GUI Close
+or Cancel before the worker opens its port. No media or new action is dispatched
+after that intent; a compatible handshake is required before the one queued
+CANCEL is sent. Direct writes share the same guard. An uncertain cancellation
+write is never retried. Repeated receipt reads return the original cancellation
+receipt; they are not a new physical-state observation. Open a fresh bench session
+for another explicitly requested media test. STATUS/HELP and privacy clear/off
+remain available, and no physical quiescence is asserted from a queued intent.
