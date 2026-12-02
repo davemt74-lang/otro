@@ -15,14 +15,19 @@ sys.path.insert(0,str(ROOT/'tools/s31-screen-camera'))
 from build_and_flash import built_snapshot, EXPECTED_FILES
 from flash_prebuilt import BOARD, CHIP, FIRMWARE, FLASH_MAP, SETTINGS, package_snapshot, regular_bytes, strict_json
 
-SOURCE_PATHS=('hardware/s31-screen-camera','tools/s31-screen-camera','tests/s31-screen-camera',
+SOURCE_PATHS=('.gitignore','hardware/s31-screen-camera','tools/s31-screen-camera','tests/s31-screen-camera',
               'scripts/build_s31_bench_package.py','.github/workflows/s31-screen-camera-bench.yml',
               'docs/SDK-BOUNDARY-AUDIT-2026-12-01.md')
 GIT_ID=re.compile(r'[0-9a-f]{40}')
 INDEX='package-index.json'
 
+def git_bytes(*args:str)->bytes:
+    # IDF containers and checkout can have different users. Trust only this
+    # explicitly selected checkout, without changing global Git configuration.
+    return subprocess.check_output(['git','-c',f'safe.directory={ROOT}',*args],cwd=ROOT)
+
 def git(*args:str)->str:
-    return subprocess.check_output(['git',*args],cwd=ROOT,text=True,encoding='utf-8').strip()
+    return git_bytes(*args).decode('utf-8').strip()
 
 def source_identity()->tuple[str,str]:
     if git('status','--porcelain','--untracked-files=all','--',*SOURCE_PATHS):
@@ -107,7 +112,7 @@ def assemble(build:Path,destination:Path,run_id:str)->dict:
         portable(source_name)
         target=destination/'source'/source_name;target.parent.mkdir(parents=True,exist_ok=True)
         # Copy committed bytes only, never untracked caches/builds or credentials.
-        target.write_bytes(subprocess.check_output(['git','show',f'HEAD:{source_name}'],cwd=ROOT))
+        target.write_bytes(git_bytes('show',f'HEAD:{source_name}'))
     tools=destination/'tools';tools.mkdir()
     for name in ('s31_bench.py','s31_gui.py','flash_prebuilt.py','s31_image_validation.py','requirements.txt'):
         (tools/name).write_bytes((destination/'source/tools/s31-screen-camera'/name).read_bytes())

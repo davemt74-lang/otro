@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -66,6 +67,11 @@ class ReleasePackage(unittest.TestCase):
         self.assemble();a=self.base/'a.zip';b=self.base/'b.zip'
         release.archive(self.root,a);release.archive(self.root,b)
         self.assertEqual(hashlib.sha256(a.read_bytes()).digest(),hashlib.sha256(b.read_bytes()).digest())
+
+    def test_container_ownership_uses_only_explicit_checkout_trust(self):
+        with patch.dict(os.environ,{'GIT_TEST_ASSUME_DIFFERENT_OWNER':'1'}):
+            index=self.assemble()
+        self.assertEqual(release.verify(self.root),index)
 
     def test_dirty_source_rejected_before_package(self):
         (self.project/'README.md').write_text('Uncommitted change')

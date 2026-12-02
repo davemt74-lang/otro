@@ -4,6 +4,9 @@ __pycache__/
 venv/
 dist/
 build/
+hardware/s31-screen-camera/managed_components/
+hardware/s31-screen-camera/sdkconfig
+hardware/s31-screen-camera/sdkconfig.old
 *.spec.bak
 .homeserver/
 *.db
