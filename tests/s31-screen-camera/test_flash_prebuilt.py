@@ -23,7 +23,7 @@ class Prebuilt(unittest.TestCase):
             p.write_bytes(data)
             images[offset]={"path":name,"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()}
         self.manifest={"schema":"vp3.s31.prebuilt.v1","board_id":f.BOARD,"chip":f.CHIP,
-                       "firmware_version":"0.3.0","physical_acceptance":"unverified",
+                       "firmware_version":"0.3.1","physical_acceptance":"unverified",
                        "flash_settings":f.SETTINGS,"flash_images":images}
         self.save()
     def save(self):

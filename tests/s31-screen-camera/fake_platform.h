@@ -39,7 +39,10 @@ typedef struct audio_codec_data_if_t audio_codec_data_if_t;
 struct audio_codec_data_if_t {int (*enable)(const audio_codec_data_if_t*,int,bool);};
 static bool fake_lock=true,fake_close_fail=false,fake_streamoff_fail=false,fake_task_fail=false,fake_canvas_fail=false;
 static bool fake_read_fail=false,fake_cancel_on_read=false;
+static int fake_label_fail_at=0,fake_label_calls=0;
+static bool fake_screen_missing=false;
 static unsigned fake_reads=0,fake_writes=0,fake_captures=0,fake_deletes=0,fake_unmaps=0,fake_mutes=0;
+static unsigned fake_codec_opens=0;
 static size_t fake_bytes_used=80*80*2;
 static uint32_t fake_stride=160;
 static int64_t fake_time=0;
@@ -73,7 +76,7 @@ static void *bsp_audio_codec_speaker_init(void){return (void*)1;}
 static void *bsp_audio_codec_microphone_init(void){return (void*)2;}
 static int esp_codec_dev_set_out_vol(void *p,int vol){(void)p;(void)vol;return ESP_OK;}
 static int esp_codec_dev_set_in_gain(void *p,float gain){(void)p;(void)gain;return ESP_OK;}
-static int esp_codec_dev_open(void *p,esp_codec_dev_sample_info_t *f){(void)p;(void)f;return ESP_OK;}
+static int esp_codec_dev_open(void *p,esp_codec_dev_sample_info_t *f){(void)p;(void)f;fake_codec_opens++;return ESP_OK;}
 static void fake_read_hook(void);
 static int esp_codec_dev_read(void *p,void *data,size_t n){
     (void)p;fake_reads++;memset(data,0x77,n);fake_time+=20000;
@@ -94,13 +97,13 @@ static int lv_event_get_code(lv_event_t *event){return *event;}
 static lv_display_t *bsp_display_start(void){return &fake_label;}
 static bool bsp_display_lock(unsigned timeout){(void)timeout;return fake_lock;}
 static void bsp_display_unlock(void){}
-static lv_obj_t *lv_screen_active(void){return &fake_label;}
+static lv_obj_t *lv_screen_active(void){return fake_screen_missing?NULL:&fake_label;}
 static int lv_color_hex(int n){return n;}
 static int lv_color_white(void){return 0;}
 static void lv_obj_set_style_bg_color(lv_obj_t *p,int c,int state){(void)p;(void)c;(void)state;}
 static void lv_obj_set_style_text_color(lv_obj_t *p,int c,int state){(void)p;(void)c;(void)state;}
-static lv_obj_t *lv_label_create(lv_obj_t *p){(void)p;return &fake_label;}
-static void lv_label_set_text(lv_obj_t *p,const char *text){(void)p;(void)text;}
+static lv_obj_t *lv_label_create(lv_obj_t *p){assert(p);fake_label_calls++;return fake_label_calls==fake_label_fail_at?NULL:&fake_label;}
+static void lv_label_set_text(lv_obj_t *p,const char *text){assert(p);(void)text;}
 static void lv_obj_align(lv_obj_t *p,int align,int x,int y){(void)p;(void)align;(void)x;(void)y;}
 static void lv_obj_add_event_cb(lv_obj_t *p,void(*f)(lv_event_t*),int type,void *arg){(void)p;(void)f;(void)type;(void)arg;}
 static void bsp_display_backlight_on(void){}
@@ -108,7 +111,7 @@ static void *bsp_display_get_input_dev(void){return &fake_label;}
 static lv_obj_t *lv_canvas_create(lv_obj_t *p){(void)p;return fake_canvas_fail?NULL:calloc(1,sizeof(lv_obj_t));}
 static void lv_canvas_set_buffer(lv_obj_t *p,void *b,unsigned w,unsigned h,int format){(void)p;(void)b;(void)w;(void)h;(void)format;}
 static void lv_obj_center(lv_obj_t *p){(void)p;}
-static void lv_obj_delete(lv_obj_t *p){fake_deletes++;free(p);}
+static void lv_obj_delete(lv_obj_t *p){fake_deletes++;if(p!=&fake_label)free(p);}
 static int bsp_camera_start(void *p){(void)p;return ESP_OK;}
 static int bsp_i2c_init(void){return ESP_OK;}
 static int fake_open(const char *p,int flags){(void)p;(void)flags;return 42;}

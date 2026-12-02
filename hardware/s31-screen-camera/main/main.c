@@ -95,21 +95,25 @@ static void screen_init(void) {
     if (!disp) {event("BOOT00","DISPLAY","error");return;}
     if (bsp_display_lock(1000)) {
         lv_obj_t *root=lv_screen_active();
-        lv_obj_set_style_bg_color(root,lv_color_hex(0x15263B),0);
-        lv_obj_t *label=lv_label_create(root);
-        lv_label_set_text(label,"VP3 SCREEN + CAMERA / S31 BENCH");
-        lv_obj_set_style_text_color(label,lv_color_white(),0);
-        lv_obj_align(label,LV_ALIGN_TOP_MID,0,24);
-        status_label=lv_label_create(root);
-        lv_label_set_text(status_label,"USB only | No media uploaded");
-        lv_obj_set_style_text_color(status_label,lv_color_hex(0x89D8B0),0);
-        lv_obj_align(status_label,LV_ALIGN_BOTTOM_MID,0,-20);
-        lv_obj_add_event_cb(root,touch_cb,LV_EVENT_PRESSED,NULL);
+        lv_obj_t *label=root?lv_label_create(root):NULL;
+        if (label) {
+            status_label=lv_label_create(root);
+            if (status_label) {
+                lv_obj_set_style_bg_color(root,lv_color_hex(0x15263B),0);
+                lv_label_set_text(label,"VP3 SCREEN + CAMERA / S31 BENCH");
+                lv_obj_set_style_text_color(label,lv_color_white(),0);
+                lv_obj_align(label,LV_ALIGN_TOP_MID,0,24);
+                lv_label_set_text(status_label,"USB only | No media uploaded");
+                lv_obj_set_style_text_color(status_label,lv_color_hex(0x89D8B0),0);
+                lv_obj_align(status_label,LV_ALIGN_BOTTOM_MID,0,-20);
+                lv_obj_add_event_cb(root,touch_cb,LV_EVENT_PRESSED,NULL);
+                display_ready=true;
+            } else lv_obj_delete(label);
+        }
         bsp_display_unlock();
-        display_ready=status_label!=NULL;
     }
-    bsp_display_backlight_on();
-    touch_ready=bsp_display_get_input_dev()!=NULL;
+    if (display_ready) bsp_display_backlight_on();
+    touch_ready=display_ready&&bsp_display_get_input_dev()!=NULL;
     event("BOOT00","DISPLAY",display_ready?"initialized":"error");
     event("BOOT00","TOUCH",touch_ready?"initialized":"error");
 }
@@ -157,6 +161,7 @@ static bool show_frame(uint8_t *next,size_t size,uint32_t w,uint32_t h) {
     return canvas!=NULL;
 }
 static void camera_shot(const char *req) {
+    if (cancel_requested) {event(req,"CAMERA_SHOT","cancelled");return;}
     if (!camera_ready||!display_ready) {event(req,"CAMERA_SHOT","error=not_ready");return;}
     if (!release_frame()) {fault=true;event(req,"CAMERA_SHOT","error=preview_cleanup");return;}
     int fd=open(BSP_CAMERA_DEVICE,O_RDONLY|O_NONBLOCK);
@@ -181,6 +186,7 @@ static void camera_shot(const char *req) {
         if (ioctl(fd,VIDIOC_QBUF,&b)!=0)goto cleanup;
     }
     int type=V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    if (cancel_requested) goto cleanup;
     if (ioctl(fd,VIDIOC_STREAMON,&type)!=0)goto cleanup;
     streaming=true;
     int64_t until=esp_timer_get_time()+(int64_t)VIDEO_WAIT_MS*1000;
@@ -238,8 +244,8 @@ static void audio_task(void *context) {
     int64_t deadline=esp_timer_get_time()+4000000;
     if (!strcmp(cmd,"AUDIO_RECORD")) {
         clear_clip();
-        if (!clip) clip=heap_caps_malloc(AUDIO_SIZE,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-        if (clip && esp_codec_dev_open(microphone,(esp_codec_dev_sample_info_t*)&format)==ESP_OK) {
+        if (!clip&&!cancel_requested) clip=heap_caps_malloc(AUDIO_SIZE,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        if (!cancel_requested && clip && esp_codec_dev_open(microphone,(esp_codec_dev_sample_info_t*)&format)==ESP_OK) {
             ret=ESP_OK;
             while(!cancel_requested&&clip_len+CHUNK<=AUDIO_SIZE&&esp_timer_get_time()<deadline){
                 if(esp_codec_dev_read(microphone,clip+clip_len,CHUNK)!=ESP_OK){ret=ESP_FAIL;break;}
@@ -250,7 +256,7 @@ static void audio_task(void *context) {
         }
         if(cancel_requested||ret!=ESP_OK)clear_clip();
     } else if (!strcmp(cmd,"AUDIO_PLAY") || !strcmp(cmd,"AUDIO_TONE")) {
-        if (!strcmp(cmd,"AUDIO_TONE")||clip_len>0) {
+        if (!cancel_requested && (!strcmp(cmd,"AUDIO_TONE")||clip_len>0)) {
             if(esp_codec_dev_open(speaker,(esp_codec_dev_sample_info_t*)&format)==ESP_OK){
                 ret=ESP_OK;
                 if(!strcmp(cmd,"AUDIO_TONE")){

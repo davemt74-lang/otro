@@ -61,3 +61,35 @@ The initial actual S31 build artifact was independently downloaded and its ZIP
 SHA256 checked before exercising the structural validator. Its old descriptor
 version 1 is explicitly rejected as a v0.3 release. Serial host targets also
 reject path traversal, arbitrary non-serial /dev targets and remote URLs.
+
+Continuation verification: Otro #390 merged at
+`626a8eb96fe10c74b0f2ddc0447dbe423a40d48c` after 11 successful jobs
+in six workflows on `68bb4cf4779879f33f7ffdaf4506b1479688b2a4`. All 12
+changed files match the independently tested source. Its actual firmware artifact
+ZIP SHA256 is `5ad9ddc8ec22c92ffbd08e48e20d5e949b5a045558b1dd50c52df14dd87c0385`;
+size 459138 bytes; CRC and extracted layout verified.
+
+The continued audit reproduced a null-LVGL-object crash when either startup label
+allocation failed. The actual firmware initialization now handles missing screens
+and both allocation failures, releases partial display objects and keeps touch
+unavailable. v0.3.1 updates firmware and host identity together. The precise
+managed-component lock from the verified build is committed. A new release
+builder packages matching source, images, tools, dependency/config evidence and
+vendor notices, verifies every byte and rechecks an extracted deterministic ZIP.
+59 Python tests pass, including real temporary Git/source binding, corrupted
+firmware, altered tools, dirty source, missing notices, dependency drift and ZIP
+round-trip checks. Native initialization/lifecycle tests pass with ASan/UBSan
+(the previously documented local LeakSanitizer limitation applies). Actual S31
+compilation and distribution of this new revision must still pass hosted CI.
+
+Independent Audio Starter rerun: pinned upstream cJSON commit
+`acc76239bee01d8e9c858ae2cab296704e52d916`; 125 real controller/parser
+assertions pass under ASan/UBSan. Host, package and distribution suites pass
+24/20/6. This does not imply physical sensor or production integration acceptance.
+
+A further start/cancel race was independently reproduced: an accepted operation
+cancelled before its worker ran still opened the microphone/speaker or started
+video capture. The actual firmware now checks cancellation before media opens
+and immediately before STREAMON. Compiled lifecycle regressions assert zero codec
+opens, captures, reads and writes when cancellation wins before worker execution;
+terminal cancellation and quiescence receipts remain required.

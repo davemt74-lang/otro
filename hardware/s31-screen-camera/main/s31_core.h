@@ -7,7 +7,7 @@
 #define S31_LINE_MAX 128
 #define S31_BOARD "espressif.s31-korvo-1.1_1"
 #define S31_PROTOCOL "vp3.s31-bench.v3"
-#define S31_VERSION "0.3.0"
+#define S31_VERSION "0.3.1"
 #define S31_BOOT_LEN 32
 
 typedef struct {

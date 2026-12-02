@@ -6,7 +6,7 @@ import struct
 CHIP_ID=32  # Espressif esptool ESP32S31ROM.IMAGE_CHIP_ID
 FLASH_BYTES=16*1024*1024
 PROJECT='vp3_s31_screen_camera_bench'
-FIRMWARE='0.3.0'
+FIRMWARE='0.3.1'
 
 def validate_image(data:bytes,*,app:bool,version:str=FIRMWARE)->None:
     limit=0x300000 if app else 0x6000
