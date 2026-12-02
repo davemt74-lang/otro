@@ -53,6 +53,8 @@ jobs:
         shell: bash
         working-directory: hardware/s31-screen-camera
         run: |
+          source /opt/esp/idf/export.sh
+          command -v idf.py
           idf.py set-target esp32s31
           idf.py build
           test -s build/bootloader/bootloader.bin
