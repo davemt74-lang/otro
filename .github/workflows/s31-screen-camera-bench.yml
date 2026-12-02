@@ -66,10 +66,12 @@ jobs:
           test -s build/partition_table/partition-table.bin
           test -s build/vp3_s31_screen_camera_bench.bin
           python - <<'PY'
-          import json, pathlib
+          import json, pathlib, re
           p=pathlib.Path('build/project_description.json')
           j=json.loads(p.read_text())
           assert j['target']=='esp32s31',j
+          version=re.search(r'#define S31_VERSION \"([^\"]+)\"',pathlib.Path('main/s31_core.h').read_text()).group(1)
+          assert j['project_version']==version,j
           print('Firmware built for:',j['target'])
           PY
       - uses: actions/upload-artifact@v4

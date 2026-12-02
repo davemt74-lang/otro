@@ -39,3 +39,12 @@ and per-kit authenticated Tracky lifecycle reporting. HomeServer's existing
 vp3-hw-v1 controller and PortAudio desktop backend are separate from both bench
 protocols. A HomeServer heartbeat never authenticates or proves an embedded kit.
 Do not promote this repair to a full-system 10/10.
+
+Additional artifact finding: the actual PR #388 build's app descriptor and
+project_description.json reported version `1`, while the wire claimed 0.2.0.
+CMake now derives PROJECT_VER from the canonical S31_VERSION, and the hosted
+build asserts that identity. PR #388 artifact ZIP SHA256 was independently
+checked: 57cda0c93c7ac0398f17b11e263db1b1549ec3207d553478e8e0fbb5fad6a37b.
+The extracted actual binaries target chip ID 32 with DIO/16MB/80MHz and the
+generated 0x2000/0x8000/0x10000 map. This does not authenticate a distribution
+or establish physical acceptance.
