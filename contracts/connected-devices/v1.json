@@ -9,6 +9,8 @@
   "max_control_bytes": 16384,
   "permissions": ["device.connect", "device.state.report", "announcement.receive", "announcement.acknowledge"],
   "component_states": ["unknown", "ready", "unavailable", "error"],
+  "report_sources": ["device_report", "usb_driver", "simulation"],
+  "board_links": ["connected", "disconnected", "unverified"],
   "profiles": {
     "audio-starter-v1": {"label": "Audio Starter", "components": ["controller", "microphone", "speaker", "power"]},
     "screen-camera-starter-v1": {"label": "Screen + Camera Starter", "components": ["controller", "microphone", "speaker", "display", "touch", "camera", "power"]}

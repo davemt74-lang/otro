@@ -55,6 +55,7 @@ jobs:
       - name: Section 15 device command and hardware lifecycle
         run: |
           python tests/connected_device_client_v1.py
+          python tests/connected_device_diagnostics_v1.py
           python tests/hardware_automation_section15.py
           python tests/hardware_observation_boundary.py
       - name: Section 16 app control and plugin lifecycle
