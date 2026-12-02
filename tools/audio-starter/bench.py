@@ -67,11 +67,16 @@ class BenchWorker:
         self.running = start
         self.next_job = 0
         self.completed_job = 0
+        self.close_requested = threading.Event()
         self.thread = threading.Thread(target=self._loop, daemon=True)
         if start:
             self.thread.start()
 
     def send(self, command: str, **values) -> int:
+        if command == "shutdown":
+            self.request_close()
+        elif self.close_requested.is_set():
+            raise BenchError("The bench is closing; no new requests are accepted")
         try:
             job = self.next_job + 1
             self.inbox.put_nowait((job, command, values))
@@ -79,6 +84,10 @@ class BenchWorker:
             return job
         except queue.Full as exc:
             raise BenchError("A request is already in progress") from exc
+
+    def request_close(self) -> None:
+        """Latch UI intent immediately; serial cleanup stays on the worker."""
+        self.close_requested.set()
 
     def publish(self, kind: str, **values) -> None:
         if self.outbox.full():
@@ -95,16 +104,21 @@ class BenchWorker:
 
     def execute(self, command: str, values: dict) -> None:
         if command == "connect":
+            if self.close_requested.is_set():
+                raise BenchError("Closed before opening the port; no media was dispatched")
             if self.session and not self.session.closed:
                 raise BenchError("Disconnect the existing session before selecting another port")
             port = local_port(values["port"])
-            self.session = BenchSession(self.transport_factory(port), port)
+            self.session = BenchSession(self.transport_factory(port), port,
+                                        stop_requested=self.close_requested.is_set)
             try:
                 self.session.connect()
             except BenchError:
                 self.session.disconnect(cancel=False)
                 raise
         elif command in {"disconnect", "shutdown"}:
+            if command == "shutdown":
+                self.request_close()
             if self.session and not self.session.closed:
                 self.session.disconnect(cancel=True)
             if command == "shutdown":
@@ -379,6 +393,7 @@ def launch_gui(*, self_test: bool = False) -> int:
     def close():
         nonlocal closing
         closing = True
+        worker.request_close()
         notice_var.set("Closing: requesting cancellation if the known firmware is reachable. A missing confirmation cannot prove stop or erasure.")
         render()
     window.protocol("WM_DELETE_WINDOW", close)

@@ -8,7 +8,7 @@ import re
 import time
 import uuid
 from collections import deque
-from typing import Any
+from typing import Any, Callable
 
 PROTOCOL = "vp3.audio-bench.v1"
 BOARD_ID = "espressif.lyrat-mini.1_2"
@@ -249,10 +249,12 @@ def open_serial(port: str):
 
 class BenchSession:
     """Single-owner transport state. Call from one worker; commands are never replayed."""
-    def __init__(self, transport: Any, port: str, *, clock=time.monotonic) -> None:
+    def __init__(self, transport: Any, port: str, *, clock=time.monotonic,
+                 stop_requested: Callable[[], bool] | None = None) -> None:
         self.transport = transport
         self.port = local_port(port)
         self.clock = clock
+        self.stop_requested = stop_requested if stop_requested is not None else lambda: False
         self.decoder = JsonLines()
         self.bound = False
         self.closed = False
@@ -390,6 +392,8 @@ class BenchSession:
             raise Disconnected("The selected port is closed")
         if command not in COMMANDS:
             raise BenchError("Unsupported bench command")
+        if command in OPERATIONS and self.stop_requested():
+            raise BenchError("The bench is closing; no new media will be dispatched")
         if self.pending:
             raise BenchError("Wait for the current request before sending another")
         if command == "hello" and self.bound:
@@ -439,6 +443,11 @@ class BenchSession:
             self.confirmations.pop("tone" if command == "tone" else "playback", None)
         self._note("request", command=command, request_id=request["id"], sequence=request.get("command_sequence"))
         try:
+            # Close may arrive after request preparation. It never writes from
+            # the Tk thread or fabricates an acknowledgement for this request.
+            if command in OPERATIONS and self.stop_requested():
+                self._note("dispatch_prevented", command=command, request_id=request["id"])
+                raise BenchError("Closed before dispatch; no media command was written")
             try:
                 written = self.transport.write(encoded)
                 if written != len(encoded):
