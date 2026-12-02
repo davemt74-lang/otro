@@ -54,7 +54,9 @@ jobs:
           python -B tests/audio_starter_distribution.py
           python -B tools/audio-starter/bench.py --self-test
           python -B tools/audio-starter/flash.py --self-test
-          python -B tests/ci_g1_release_policy.py
+      - name: Retain the existing Linux CI policy gate
+        if: runner.os == 'Linux'
+        run: python -B tests/ci_g1_release_policy.py
 
   firmware:
     runs-on: ubuntu-24.04
