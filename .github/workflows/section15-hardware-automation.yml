@@ -14,6 +14,9 @@ on:
       - 'tools/connected-devices/**'
       - 'contracts/connected-devices/**'
       - 'tests/connected_device_client_v1.py'
+      - 'tests/connected_device_diagnostics*.py'
+      - 'tools/audio-starter/bench_protocol.py'
+      - 'tools/s31-screen-camera/s31_bench.py'
       - '.github/workflows/section15-hardware-automation.yml'
   push:
     branches: [main]
@@ -28,6 +31,9 @@ on:
       - 'tools/connected-devices/**'
       - 'contracts/connected-devices/**'
       - 'tests/connected_device_client_v1.py'
+      - 'tests/connected_device_diagnostics*.py'
+      - 'tools/audio-starter/bench_protocol.py'
+      - 'tools/s31-screen-camera/s31_bench.py'
       - '.github/workflows/section15-hardware-automation.yml'
   workflow_dispatch:
 
@@ -56,6 +62,37 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Kit HTTPS client and pinned Cloud contract
         run: python tests/connected_device_client_v1.py
+      - name: Read-only serial diagnostics and recovery through actual bench parsers
+        run: python tests/connected_device_diagnostics_v1.py
+      - name: Resolve reviewed Cloud source for real HTTPS acceptance
+        if: runner.os == 'Linux'
+        id: cloud_source
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          pin=json.loads(Path('tools/connected-devices/cloud-source.json').read_text())
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out:
+              out.write('sha='+pin['cloud_source_commit']+'\n')
+          PY
+      - uses: actions/checkout@v4
+        if: runner.os == 'Linux'
+        with:
+          repository: davemt74-lang/software
+          ref: ${{ steps.cloud_source.outputs.sha }}
+          path: cloud-contract
+      - uses: shivammathur/setup-php@v2
+        if: runner.os == 'Linux'
+        with:
+          php-version: '8.3'
+          extensions: pdo_sqlite
+      - name: USB parsers to verified HTTPS to real Cloud service and database
+        if: runner.os == 'Linux'
+        env:
+          VP3_CLOUD_SOURCE: ${{ github.workspace }}/cloud-contract
+          PHP_BINARY: php
+        run: python tests/connected_device_diagnostics_https_v1.py
       - name: Device authority, acknowledgements, atomic suggestions and silent controllers
         run: python tests/hardware_automation_section15.py
       - name: Retained device, approval and automation behavior

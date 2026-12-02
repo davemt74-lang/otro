@@ -72,6 +72,7 @@ class DeviceClient:
         self._sequence = 1
         self._epoch = self._mono = 0
         self._last_report = 0
+        self._permissions = {}
 
     def _post(self, action, data, *, authenticated=True, attempts=1):
         # Serialize once: an uncertain retry must use the identical request.
@@ -119,11 +120,13 @@ class DeviceClient:
                 connection.close()
         raise DeviceError("OUTCOME_UNKNOWN")
 
-    def start_pairing(self, profile):
+    def start_pairing(self, profile, *, kind="simulated"):
+        if kind not in {"simulated", "physical"}:
+            raise DeviceError("INVALID_MESSAGE")
         self._verifier = secrets.token_hex(32)
         self._exchange = _id()
         pairing = self._post("pair_start", {
-            "profile": profile, "kind": "simulated", "verifier": self._verifier,
+            "profile": profile, "kind": kind, "verifier": self._verifier,
         }, authenticated=False)
         if (not _reference(pairing.get("pairing_id")) or not isinstance(pairing.get("code"), str)
                 or not re.fullmatch(r"[A-HJ-NP-Z2-9]{4}(?:-[A-HJ-NP-Z2-9]{4}){2}", pairing["code"])
@@ -153,15 +156,37 @@ class DeviceClient:
                 or not _positive(grant.get("policy_revision"))):
             raise DeviceError("INVALID_RESPONSE")
 
-    def open(self):
-        policy = self._post("policy", {key: self._grant[key]
-            for key in ("device_id", "installation_id")}, attempts=3)
+    def _policy(self, *, session_bound=False):
+        request = {key: self._grant[key] for key in ("device_id", "installation_id")}
+        if session_bound:
+            request.update(self._scope())
+        policy = self._post("report_authority" if session_bound else "policy", request, attempts=3)
         permissions = policy.get("permissions")
         if (not _positive(policy.get("policy_revision")) or not isinstance(permissions, dict)
                 or set(permissions) != {"device.connect", "device.state.report", "announcement.receive", "announcement.acknowledge"}
                 or any(type(value) is not bool for value in permissions.values())):
             raise DeviceError("INVALID_RESPONSE")
+        return policy
+
+    def require_reporting(self):
+        """Fresh online authority before opening/reading a local diagnostics port.
+
+        This grants no sensor capture or physical action. A changed policy must
+        be reconciled by an explicit fresh session, never silently adopted.
+        """
+        if not self._session:
+            raise DeviceError("SESSION_REQUIRED")
+        policy = self._policy(session_bound=True)
+        if policy["policy_revision"] != self._grant["policy_revision"]:
+            raise DeviceError("POLICY_CHANGED")
+        if not all(policy["permissions"][key] for key in ("device.connect", "device.state.report")):
+            raise DeviceError("PERMISSION_DENIED")
+        self._permissions = policy["permissions"]
+
+    def open(self):
+        policy = self._policy()
         self._grant["policy_revision"] = policy["policy_revision"]
+        self._permissions = policy["permissions"]
         request = {key: self._grant[key] for key in
                    ("device_id", "installation_id", "policy_revision")}
         request.update(request_id=_id(), boot_id=_id())
@@ -214,6 +239,14 @@ class DeviceClient:
     def tick(self, profile, contract):
         if time.monotonic() - self._last_report >= contract["heartbeat_seconds"]:
             self.report_simulated(profile, contract)
+        return self.poll_acknowledgements()
+
+    def poll_acknowledgements(self):
+        """Acknowledge gateway delivery without inventing component reports."""
+        if not self._session:
+            raise DeviceError("SESSION_REQUIRED")
+        if not all(self._permissions.get(key) is True for key in ("announcement.receive", "announcement.acknowledge")):
+            return 0
         commands = self._post("poll", self._scope(), attempts=3).get("commands")
         if not isinstance(commands, list) or len(commands) > 5:
             raise DeviceError("INVALID_RESPONSE")
@@ -243,4 +276,5 @@ class DeviceClient:
                 self.event("device.session.close", {})
         finally:
             self._session = self._grant = {}
+            self._permissions = {}
             self._verifier = self._pairing = self._exchange = None

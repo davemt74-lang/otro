@@ -1,9 +1,9 @@
 {
   "cloud_repository": "davemt74-lang/software",
-  "cloud_source_commit": "bcafeedf9058ea22b7e476e14c733cf7a0236538",
+  "cloud_source_commit": "5662ba4903a7b1e33ed5192a85201a28ca9f7ea6",
   "files": {
-    "tools/connected-devices/client_v1.py": "7a613661363a77f8611b08ef6d6400ad412e96d603985fb728e1880179c273a1",
+    "tools/connected-devices/client_v1.py": "236be9a07dfbc965f9a010b2378282775451d2087f8b7fbcf0f5b0bd82766fc1",
     "tools/connected-devices/simulate.py": "ebd2568a3ee268f00bec485ae0c64434c95e1870196b6ee2bfd150658e0b4166",
-    "contracts/connected-devices/v1.json": "7f1ca2ad995a3f8239f51897f3e18584e4b2b8cf05f98cfe6332ff11f6d40e4e"
+    "contracts/connected-devices/v1.json": "cc36e6c86e15e3b06df5b8da9326363cd0df376fbed93c8318013d4e5711e73d"
   }
 }
