@@ -402,6 +402,70 @@ class BenchProtocolTests(unittest.TestCase):
         with self.assertRaises(bp.BenchError):
             worker.send("tone")
 
+    def closing_worker(self, *, auto_finish=True):
+        fake = FakeSerial(auto_finish=auto_finish)
+        worker = bench.BenchWorker(transport_factory=lambda port: fake, start=False)
+        return fake, worker
+
+    def test_close_before_queued_record_dispatch_starts_no_media(self):
+        fake, worker = self.closing_worker()
+        worker.execute("connect", {"port": "COM7"})
+        worker.send("record", duration_ms=100)
+        worker.request_close()
+        _, command, values = worker.inbox.get_nowait()
+        with self.assertRaises(bp.BenchError):
+            worker.execute(command, values)
+        self.assertEqual([r["command"] for r in fake.requests], ["hello"])
+        self.assertIsNone(worker.session.pending)
+
+    def test_close_before_port_open_does_not_connect(self):
+        fake, worker = self.closing_worker()
+        worker.request_close()
+        with self.assertRaises(bp.BenchError):
+            worker.execute("connect", {"port": "COM7"})
+        self.assertEqual(fake.requests, [])
+        self.assertIsNone(worker.session)
+
+    def test_close_after_request_preparation_still_blocks_media_write(self):
+        fake, worker = self.closing_worker()
+        worker.execute("connect", {"port": "COM7"})
+        original_note = worker.session._note
+        def closing_note(kind, **fields):
+            original_note(kind, **fields)
+            if kind == "request" and fields.get("command") == "tone":
+                worker.request_close()
+        worker.session._note = closing_note
+        with self.assertRaises(bp.BenchError):
+            worker.execute("tone", {})
+        self.assertEqual([r["command"] for r in fake.requests], ["hello"])
+        self.assertIsNone(worker.session.pending)
+        self.assertFalse(worker.session.uncertain)
+
+    def test_close_preserves_cancel_and_terminal_cleanup_of_active_recording(self):
+        fake, worker = self.closing_worker(auto_finish=False)
+        worker.execute("connect", {"port": "COM7"})
+        worker.execute("record", {"duration_ms": 100})
+        worker.request_close()
+        worker.execute("shutdown", {})
+        self.assertEqual([r["command"] for r in fake.requests], ["hello", "record", "cancel"])
+        self.assertTrue(worker.session.closed)
+        self.assertFalse(worker.session.uncertain)
+        self.assertEqual(worker.session.status["recorded_samples"], 0)
+        self.assertEqual(worker.session.status["state"], "idle")
+
+    def test_full_queue_cannot_lose_shutdown_intent(self):
+        fake, worker = self.closing_worker()
+        worker.execute("connect", {"port": "COM7"})
+        worker.send("record", duration_ms=100)
+        with self.assertRaises(bp.BenchError):
+            worker.send("shutdown")
+        _, command, values = worker.inbox.get_nowait()
+        with self.assertRaises(bp.BenchError):
+            worker.execute(command, values)
+        worker.execute("shutdown", {})
+        self.assertEqual([r["command"] for r in fake.requests], ["hello", "cancel"])
+        self.assertTrue(worker.session.closed)
+
     def test_report_has_no_audio_or_raw_protocol_and_preserves_existing_file(self):
         fake, session = self.connected()
         self.operation(session, "record", duration_ms=100)

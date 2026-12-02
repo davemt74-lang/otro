@@ -124,6 +124,12 @@ under all conditions or production readiness.
 Use the tool's Disconnect action while the connection is healthy; it requests
 cancellation and waits for confirmation before closing the port.
 
+Closing the window immediately prevents queued or newly prepared recording,
+playback and tone commands from starting. Serial cleanup stays on the worker:
+an already dispatched operation still requires a cancellation response and its
+terminal state. If communication fails, the tool cannot confirm physical stop
+or RAM erasure. Closing never retries an uncertain media command.
+
 Unplugging USB-UART can leave the board powered through its separate USB power
 connector. The board cannot detect that cable removal. An in-flight operation
 is limited to five seconds of audio plus a short setup/drain allowance, but the computer must show its state as
