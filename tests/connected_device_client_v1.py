@@ -3,8 +3,11 @@ import hashlib
 import http.client
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -36,6 +39,20 @@ class NativeKitClient(unittest.TestCase):
                     "https://vp3.example/another-api.php"]:
             with self.assertRaises(client.DeviceError):
                 client.DeviceClient(url)
+
+    def test_git_windows_line_endings_preserve_canonical_file_digests(self):
+        manifest = json.loads((ROOT / "tools/connected-devices/cloud-source.json").read_text())
+        with tempfile.TemporaryDirectory(prefix="vp3-kit-checkout-") as temporary:
+            base = Path(temporary)
+            checkout = base / "checkout"
+            checkout.mkdir()
+            environment = dict(os.environ, GIT_INDEX_FILE=str(base / "index"))
+            subprocess.run(["git", "read-tree", "HEAD"], cwd=ROOT, env=environment, check=True, capture_output=True)
+            subprocess.run(["git", "-c", "core.autocrlf=true", "checkout-index",
+                "--prefix=" + checkout.as_posix() + "/", "--", *manifest["files"]],
+                cwd=ROOT, env=environment, check=True, capture_output=True)
+            for path, digest in manifest["files"].items():
+                self.assertEqual(hashlib.sha256((checkout / path).read_bytes()).hexdigest(), digest, path)
 
     def test_uncertain_safe_request_retries_exact_bytes_without_logging_secret(self):
         requests = []
