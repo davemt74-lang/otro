@@ -7,4 +7,6 @@ The first [kit connection slice](https://github.com/davemt74-lang/software/blob/
 
 The three vendored files and their exact canonical Cloud commit/digests are recorded in `tools/connected-devices/cloud-source.json`. Changes must originate in Cloud and be requalified there through the actual verified-HTTPS/PHP/database interoperability suite, then copied and pinned here. Native Section 15 runs the client failure/distribution checks on Windows and Linux alongside retained hardware authority checks. No native database migration or existing device credential changes are needed for this explicit-run simulator.
 
+A simulation can be associated with a purchased unit for development, but cannot mark that unit's physical connection online. Component readiness remains a reported claim; sound, image quality and electrical measurements need their own hardware tests.
+
 Actual board drivers, protected credential storage, HomeServer media transport, signed updates and authenticated kit Tracky federation remain subsequent work. Existing bench firmware still uses its local bench protocol. No physical certification without real hardware. Update canonical DEVELOPMENT-STATUS.md with exact evidence and unresolved blockers.
