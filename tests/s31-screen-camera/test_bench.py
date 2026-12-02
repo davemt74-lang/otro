@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+BOOT="0123456789ABCDEF0123456789ABCDEF"
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -10,30 +11,34 @@ spec=importlib.util.spec_from_file_location('s31_bench',(ROOT/'tools/s31_bench.p
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 class FakeSerial:
     def __init__(self,port,baudrate,timeout,write_timeout):
-        self.data=[];self.port=port;self.closed=False
+        self.data=[];self.port=port;self.closed=False;self.seq=0;self.pending=b""
     def reset_input_buffer(self):pass
     def write(self,data):
-        rid=data.decode().split('|')[1]
-        cmd=data.decode().split('|')[2].strip()
-        self.data.append(f'VP3|vp3.s31-bench.v2|STALE99|{cmd}|9|complete\n'.encode())
-        if cmd=='AUDIO_RECORD':
-            self.data.append(f'VP3|vp3.s31-bench.v2|{rid}|AUDIO_RECORD|10|started_local_only\n'.encode())
-            self.data.append(f'VP3|vp3.s31-bench.v2|{rid}|AUDIO_RECORD|11|recorded_bytes=96000\n'.encode())
+        rid=data.decode().split('|')[1];cmd=data.decode().split('|')[2].strip()
+        self.data.append(f'VP3|vp3.s31-bench.v3|{BOOT}|STALE99|{cmd}|9|complete\n'.encode())
+        def send(event,result):
+            self.seq+=1
+            self.data.append(f'VP3|vp3.s31-bench.v3|{BOOT}|{rid}|{event}|{self.seq}|{result}\n'.encode())
+        if cmd=='HELLO':send(cmd,f'board={m.BOARD};firmware={m.FIRMWARE};last=0')
+        elif cmd=='AUDIO_RECORD':
+            send(cmd,'started_local_only');send(cmd,'recorded_bytes=96000')
         elif cmd=='TOUCH_TEST':
-            self.data.append(f'VP3|vp3.s31-bench.v2|{rid}|TOUCH_TEST|12|awaiting_touch\n'.encode())
-            self.data.append(f'VP3|vp3.s31-bench.v2|{rid}|TOUCH|13|observed\n'.encode())
-        else:self.data.append(f'VP3|vp3.s31-bench.v2|{rid}|{cmd}|10|complete\n'.encode())
+            send(cmd,'awaiting_touch');send('TOUCH','observed')
+        elif cmd=='CANCEL':send(cmd,'quiescent')
+        else:send(cmd,'complete')
         return len(data)
-    def readline(self):return self.data.pop(0) if self.data else b''
+    def read(self,size):
+        if not self.pending and self.data:self.pending=self.data.pop(0)
+        chunk=self.pending[:size];self.pending=self.pending[size:];return chunk
     def close(self):self.closed=True
 class Tests(unittest.TestCase):
     def test_parse_positive(self):
-        self.assertEqual(m.parse('VP3|vp3.s31-bench.v2|ABCDEF12|STATUS|22|camera=1')['event'],'STATUS')
+        self.assertEqual(m.parse(f'VP3|vp3.s31-bench.v3|{BOOT}|ABCDEF12|STATUS|22|camera=1')['event'],'STATUS')
     def test_parse_rejects(self):
         for x in ('','VP3|vp3.s31-bench.v1|ABCDEF12|STATUS|1|ready',
-                  'VP3|vp3.s31-bench.v2|ABCDEF12|STATUS|-1|ready',
-                  'VP3|vp3.s31-bench.v2|ABCDEF12|STATUS|1|<script>',
-                  'VP3|vp3.s31-bench.v2|ABCDEF12|STATUS|1|a\nVP3|vp3.s31-bench.v2|AAAAAA|STATUS|1|b',
+                  f'VP3|vp3.s31-bench.v3|{BOOT}|ABCDEF12|STATUS|-1|ready',
+                  f'VP3|vp3.s31-bench.v3|{BOOT}|ABCDEF12|STATUS|1|<script>',
+                  f'VP3|vp3.s31-bench.v3|{BOOT}|ABCDEF12|STATUS|1|a\nVP3|vp3.s31-bench.v2|AAAAAA|STATUS|1|b',
                   'z'*600):
             with self.subTest(x=x):self.assertIsNone(m.parse(x))
     def test_ignores_stale_request_and_start_ack(self):
@@ -52,7 +57,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(m.operation_succeeded('CAMERA_SHOT',[{'event':'CAMERA_SHOT','result':'error=frame_unavailable'}]))
     def test_hello_identity(self):
         self.assertFalse(m.operation_succeeded('HELLO',[{'event':'HELLO','result':'board=other;firmware=0.2.0;boot=1234'}]))
-        self.assertTrue(m.operation_succeeded('HELLO',[{'event':'HELLO','result':f'board={m.BOARD};firmware=0.2.0;boot=1234'}]))
+        self.assertTrue(m.operation_succeeded('HELLO',[{'event':'HELLO','result':f'board={m.BOARD};firmware={m.FIRMWARE};last=0'}]))
     def test_report_unverified_physical(self):
         result=m.report('COM9','CAMERA_SHOT',[{'event':'CAMERA_SHOT','result':'frame_preview_shown'}])
         self.assertEqual(result['physical_acceptance'],'unverified')
@@ -73,6 +78,7 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):m.SerialBench('COM9',0)
     def test_cancel_on_open_session(self):
         with m.SerialBench('COM9',1,FakeSerial,lambda:'ABCDEF12') as s:
+            s.execute('HELLO')
             s.cancel()
             self.assertIsNotNone(s.device)
             self.assertFalse(s.device.closed)
