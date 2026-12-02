@@ -1,0 +1,8 @@
+menu "VP3 Audio Starter board"
+config ESP_LYRAT_MINI_V1_1_BOARD
+    bool
+    default y
+    help
+        Upstream ADF names the LyraT-Mini pin profile V1.1. Espressif V1.2
+        retains that layout and updates the module to ESP32-WROVER-E.
+endmenu

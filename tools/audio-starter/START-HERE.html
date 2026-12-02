@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VP3 Audio Starter · First bench test</title>
+<style>
+:root{color-scheme:light;--ink:#152b32;--muted:#4c6269;--line:#cbdad9;--accent:#05695c}
+*{box-sizing:border-box}body{margin:0;background:#edf3f1;color:var(--ink);font:16px/1.6 system-ui,Segoe UI,sans-serif}
+main{max-width:1000px;margin:auto;padding:42px 24px 72px}header{padding:32px;border-radius:20px;background:#103d39;color:#fff}
+.eyebrow{text-transform:uppercase;letter-spacing:.14em;font-size:12px;font-weight:750;color:#9fe0c9}
+h1{font-size:clamp(30px,5vw,46px);line-height:1.1;margin:12px 0 18px}h2{font-size:22px;margin:0 0 10px}
+p{margin:10px 0}.lead{max-width:700px;color:#dfede9;font-size:18px}
+.status{display:inline-block;margin-top:12px;background:#f8e6bb;color:#57400f;padding:7px 13px;border-radius:8px;font-weight:650}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:22px}
+section{background:#fff;border:1px solid var(--line);padding:25px;border-radius:16px}.wide{grid-column:1/-1}
+.num{font-weight:750;font-size:13px;color:var(--accent);margin-bottom:8px}.muted{color:var(--muted)}
+ol,ul{padding-left:21px}li{margin:9px 0}code{background:#eef3f2;padding:3px 6px;border-radius:4px;overflow-wrap:anywhere}
+a{color:#006854;font-weight:600}footer{margin-top:24px;color:var(--muted);font-size:14px}
+@media(max-width:650px){main{padding:18px 14px 40px}header,section{padding:22px}.grid{grid-template-columns:1fr}}
+@media print{body{background:#fff}main{padding:0}header{color:#152b32;background:#fff;border:2px solid #103d39}.lead,.eyebrow{color:#4c6269}section{break-inside:avoid}}
+</style>
+</head>
+<body><main>
+<header>
+<div class="eyebrow">VP3 / Audio Starter / Bench 0.1.0</div>
+<h1>Hear your first<br>kit recording.</h1>
+<p class="lead">Flash your LyraT-Mini V1.2, test its speaker, record a short phrase, and play it back. Everything in this bench test stays local.</p>
+<div class="status">Physical acceptance: unverified until you test the board</div>
+</header>
+<div class="grid">
+<section><div class="num">01 · PREPARE</div><h2>Check the hardware</h2>
+<p>Confirm <strong>ESP32-LyraT-Mini V1.2</strong> on the PCB. With power off, attach the compatible <strong>4Ω / maximum 3W speaker</strong>.</p>
+<p>Use two Micro-B cables: power and USB-UART to your Windows PC. Leave the optional battery disconnected for this first test. No microSD or extra microphone is needed.</p>
+<p class="muted">Note the board's COM port in Windows Device Manager.</p></section>
+<section><div class="num">02 · FLASH</div><h2>Install the bench firmware</h2>
+<ol><li>Extract the <strong>entire ZIP</strong>.</li><li>Open <code>FlashAudioBench.cmd</code>.</li><li>Choose the exact COM port and confirm your PCB revision.</li><li>Review the package, then flash and wait for completion.</li></ol>
+<p class="muted">This replaces the board's application. The tool validates images, hashes and locations first. Windows executables are included; Python is optional.</p></section>
+<section><div class="num">03 · CONNECT</div><h2>Read the actual device status</h2>
+<p>Open <code>StartAudioBench.cmd</code>, select the board's port and connect. Check its identity, firmware and initialization results.</p>
+<p>Opening the tool does not record or play audio. The reported board profile is a firmware target; your physical revision check still matters.</p></section>
+<section><div class="num">04 · LISTEN</div><h2>Tone → record → play</h2>
+<ol><li>Try Cancel during a trial recording/playback; wait for confirmed completion.</li><li>Start a fresh run: hear and confirm the half-second tone.</li><li>Record “VP3 test, one two three” for up to five seconds.</li><li>Play the latest clip and confirm the phrase is clear.</li></ol>
+<p class="muted">A successful codec response cannot prove the speaker was audible.</p></section>
+<section class="wide"><div class="num">05 · KEEP THE EVIDENCE</div><h2>Export the diagnostic report</h2>
+<p>Save the report <strong>outside this package folder, before clearing or disconnecting</strong>. It records observed device state and your listening confirmations, without raw audio or a transcript. Then clear the RAM clip and disconnect. No report is uploaded automatically.</p>
+<p>Use Disconnect while the link is healthy. If the USB-UART cable is removed, separate USB power may keep the board running. Audio is limited to five seconds, with a short setup/drain allowance; a clip can remain in RAM until Clear, Cancel, a new recording or reset. The computer must show uncertain status when it cannot confirm the board.</p>
+<p><strong>This is a local hardware test.</strong> HomeServer voice turns, production kit enrollment and live kit telemetry in Tracky are the next integration phase after the actual board passes.</p></section>
+</div>
+<footer>
+<p><a href="START-HERE.txt">Full setup, troubleshooting, flash details and software acceptance rubric</a></p>
+<p><a href="BUILD-PROVENANCE.json">Build provenance</a> · <a href="audio-starter-package.json">Package manifest</a> · <a href="SHA256SUMS.txt">SHA256 inventory</a></p>
+<p>Use the complete trusted release package. Checksums detect changed files; the Windows executables are not code-signed. Physical audio quality and manufacturing certification require real hardware tests.</p>
+</footer>
+</main></body></html>

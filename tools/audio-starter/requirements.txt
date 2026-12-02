@@ -1,0 +1,4 @@
+# Runtime dependencies for the optional source launch (Python 3.12).
+# The Windows release ships separate frozen VP3 tools and the vendor esptool.
+pyserial==3.5
+esptool==4.8.1

@@ -1,0 +1,138 @@
+name: Audio Starter Bench
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths:
+      - 'hardware/audio-starter/**'
+      - 'tools/audio-starter/**'
+      - 'scripts/*audio_starter*'
+      - 'tests/audio_starter*'
+      - 'docs/AUDIO-STARTER*'
+      - '.github/workflows/audio-starter-bench.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'hardware/audio-starter/**'
+      - 'tools/audio-starter/**'
+      - 'scripts/*audio_starter*'
+      - 'tests/audio_starter*'
+      - 'docs/AUDIO-STARTER*'
+      - '.github/workflows/audio-starter-bench.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audio-starter-bench-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  host-tests:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated bench dependencies
+        run: python -m pip install -r tools/audio-starter/requirements.txt
+      - name: Protocol, cancellation, package integrity and flash failures
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B tests/audio_starter_bench.py
+          python -B tests/audio_starter_package.py
+          python -B tests/audio_starter_distribution.py
+          python -B tools/audio-starter/bench.py --self-test
+          python -B tools/audio-starter/flash.py --self-test
+          python -B tests/ci_g1_release_policy.py
+
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ADF_PATH: ${{ github.workspace }}/.vendor/esp-adf
+      IDF_PATH: ${{ github.workspace }}/.vendor/esp-idf
+      IDF_TOOLS_PATH: ${{ github.workspace }}/.vendor/idf-tools
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install ESP32 build prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends git wget flex bison gperf cmake ninja-build ccache libffi-dev libssl-dev libusb-1.0-0
+      - name: Fetch pinned Espressif sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .vendor
+          git clone --depth 1 --branch v2.7 https://github.com/espressif/esp-adf.git "$ADF_PATH"
+          test "$(git -C "$ADF_PATH" rev-parse HEAD)" = 9cf556de500019bb79f3bb84c821fda37668c052
+          git clone --depth 1 --branch v5.3.1 --recurse-submodules --shallow-submodules https://github.com/espressif/esp-idf.git "$IDF_PATH"
+          test "$(git -C "$IDF_PATH" rev-parse HEAD)" = c8fc5f643b7a7b0d3b182d3df610844e3dc9bd74
+          "$IDF_PATH/install.sh" esp32
+      - name: Compile actual LyraT-Mini ESP32 images
+        shell: bash
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          python -m pip install --no-deps esptool==4.14.0
+          python -B hardware/audio-starter/tests/test_wire_contract.py
+          idf.py -C "$GITHUB_WORKSPACE/hardware/audio-starter" -B "$GITHUB_WORKSPACE/build/audio-starter" -D "SDKCONFIG=$GITHUB_WORKSPACE/build/audio-starter/sdkconfig" build
+          idf.py -C "$GITHUB_WORKSPACE/hardware/audio-starter" -B "$GITHUB_WORKSPACE/build/audio-starter" size
+          python -B scripts/build_audio_starter_package.py firmware-evidence --build-dir build/audio-starter --output build/audio-starter-evidence
+      - name: Preserve firmware and provenance
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio-starter-firmware-${{ github.event.pull_request.head.sha || github.sha }}
+          path: build/audio-starter-evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+  package-windows:
+    needs: [host-tests, firmware]
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Windows tool build dependencies
+        run: python -m pip install -r tools/audio-starter/requirements-build.txt
+      - name: Fetch corresponding vendor esptool source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v4.8.1 https://github.com/espressif/esptool.git vendor-esptool
+          test "$(git -C vendor-esptool rev-parse HEAD)" = 1e9df296ce5e97e17fd0a178ff6b96ae222dae95
+      - uses: actions/download-artifact@v4
+        with:
+          name: audio-starter-firmware-${{ github.event.pull_request.head.sha || github.sha }}
+          path: build/audio-starter-evidence
+      - name: Build and smoke-test standalone Windows tools
+        run: python -B scripts/build_audio_starter_windows.py --output build/audio-starter-windows --esptool-source vendor-esptool
+      - name: Assemble, validate and round-trip the release ZIP
+        run: python -B scripts/build_audio_starter_package.py assemble --firmware-dir build/audio-starter-evidence --windows-dir build/audio-starter-windows --output dist/audio-starter
+      - name: Preserve ready-to-extract Windows bench package
+        uses: actions/upload-artifact@v4
+        with:
+          name: VP3-Audio-Starter-Bench-Windows-${{ github.event.pull_request.head.sha || github.sha }}
+          path: dist/audio-starter/*.zip
+          if-no-files-found: error
+          retention-days: 30

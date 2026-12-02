@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "project_name": "vp3_audio_bench",
+  "firmware_version": "0.1.0",
+  "board_id": "espressif.lyrat-mini.1_2",
+  "idf_target": "esp32",
+  "flash_size_bytes": 4194304,
+  "esp_adf": {
+    "repository": "https://github.com/espressif/esp-adf.git",
+    "tag": "v2.7",
+    "commit": "9cf556de500019bb79f3bb84c821fda37668c052",
+    "submodules_required": [],
+    "sources": [
+      "components/audio_board/lyrat_mini_v1_1/board_pins_config.c",
+      "components/audio_hal/driver/es8311/es8311.c",
+      "components/audio_hal/driver/es7243/es7243.c",
+      "components/audio_hal/audio_volume.c",
+      "components/audio_sal/audio_mem.c",
+      "components/audio_sal/audio_mutex.c",
+      "components/esp_peripherals/driver/i2c_bus/i2c_bus_v2.c"
+    ]
+  },
+  "esp_idf": {
+    "repository": "https://github.com/espressif/esp-idf.git",
+    "tag": "v5.3.1",
+    "commit": "c8fc5f643b7a7b0d3b182d3df610844e3dc9bd74"
+  },
+  "esptool_version": "4.8.1",
+  "esptool_build_version": "4.14.0",
+  "flash_offsets": {"bootloader": "0x1000", "partition_table": "0x8000", "application": "0x10000"}
+}
