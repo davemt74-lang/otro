@@ -5,6 +5,7 @@ import hashlib
 import json
 import tempfile
 import unittest
+from s31_firmware_fixture import image,partitions
 from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -18,11 +19,11 @@ class Prebuilt(unittest.TestCase):
         images={}
         for offset,name in f.FLASH_MAP.items():
             p=self.root/name;p.parent.mkdir(parents=True,exist_ok=True)
-            data=(bytes.fromhex("AA50") if offset=="0x8000" else bytes.fromhex("E902"))+b"\\x00"*64
+            data=partitions() if offset=="0x8000" else image(app=offset=="0x10000")
             p.write_bytes(data)
             images[offset]={"path":name,"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()}
         self.manifest={"schema":"vp3.s31.prebuilt.v1","board_id":f.BOARD,"chip":f.CHIP,
-                       "firmware_version":"0.2.0","physical_acceptance":"unverified",
+                       "firmware_version":"0.3.0","physical_acceptance":"unverified",
                        "flash_settings":f.SETTINGS,"flash_images":images}
         self.save()
     def save(self):

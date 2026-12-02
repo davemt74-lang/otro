@@ -5,6 +5,7 @@ import json
 import hashlib
 import tempfile
 import unittest
+from s31_firmware_fixture import image,partitions
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,14 +20,14 @@ class Layout(unittest.TestCase):
         self.project = Path(self.temp.name)
         build = self.project / "build"
         build.mkdir()
-        (build / "project_description.json").write_text(json.dumps({"target":"esp32s31"}))
+        (build / "project_description.json").write_text(json.dumps({"target":"esp32s31","project_version":"0.3.0"}))
         self.args = {"flash_files":flash.EXPECTED_FILES,
                      "extra_esptool_args":{"chip":"esp32s31"},
                      "flash_settings":{"flash_mode":"dio","flash_size":"16MB","flash_freq":"80m"}}
         for offset,name in flash.EXPECTED_FILES.items():
             path=build/name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes((bytes.fromhex("AA50") if offset=="0x8000" else bytes.fromhex("E902"))+b"\\x00"*32)
+            path.write_bytes(partitions() if offset=="0x8000" else image(app=offset=="0x10000"))
         self.build = build
         self.save()
     def save(self):

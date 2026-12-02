@@ -40,6 +40,9 @@ class BoundaryTests(unittest.TestCase):
         self.assertFalse(result["software_response_valid"])
     def test_status_requires_recognized_state_not_arbitrary_result(self):
         self.assertFalse(m.operation_succeeded("STATUS",[{"event":"STATUS","result":"anything"}]))
+    def test_only_explicit_local_serial_targets_are_accepted(self):
+        for port in ('/dev/../../tmp/file','/dev/zero','/dev/sda','socket://host:23','COM5\\evil'):
+            with self.subTest(port=port),self.assertRaises(ValueError):m.SerialBench(port)
     def test_bad_pcm_count_never_passes(self):
         for n in (1,3199,3201,96001):
             self.assertFalse(m.operation_succeeded("AUDIO_RECORD",[{"event":"AUDIO_RECORD","result":f"recorded_bytes={n}"}]))

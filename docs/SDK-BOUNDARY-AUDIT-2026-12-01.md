@@ -48,3 +48,16 @@ checked: 57cda0c93c7ac0398f17b11e263db1b1549ec3207d553478e8e0fbb5fad6a37b.
 The extracted actual binaries target chip ID 32 with DIO/16MB/80MHz and the
 generated 0x2000/0x8000/0x10000 map. This does not authenticate a distribution
 or establish physical acceptance.
+
+Artifact follow-up: S31 source and prebuilt verification now parse actual image
+segments/chip ID/flash mode/checksums/application descriptors and the complete
+partition table/digest. Flashing requires a reviewed digest and privately stages
+checked bytes; isolated Python ignores package-supplied esptool modules. The
+source flasher also reconstructs argv rather than executing build-supplied args.
+Negative fixtures cover resealed wrong-chip/project/version images, malformed
+segments, corrupt/resealed partitions, duplicate metadata, unsafe symlinks,
+post-check file replacement, missing digest and failed vendor process/no retry.
+The initial actual S31 build artifact was independently downloaded and its ZIP
+SHA256 checked before exercising the structural validator. Its old descriptor
+version 1 is explicitly rejected as a v0.3 release. Serial host targets also
+reject path traversal, arbitrary non-serial /dev targets and remote URLs.
