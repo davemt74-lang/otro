@@ -1,0 +1,12 @@
+{
+  "name": "VP3 Screen + Camera Starter SDK bench",
+  "version": "0.2.0-candidate",
+  "board_id": "espressif.s31-korvo-1.1_1",
+  "toolchain": "ESP-IDF v6.1.1 (S31 preview support)",
+  "bsp_component": "espressif/esp32_s31_korvo_1==1.1.0",
+  "firmware_compilation": "awaiting_hosted_esp_idf_build",
+  "physical_acceptance": "unverified",
+  "software_features": ["screen_text", "touch_explicit_test", "local_camera_still_preview", "local_audio_ram_record_play_tone", "usb_serial_v2", "windows_python_gui", "checked_source_flash", "export_local_diagnostics"],
+  "not_in_scope": ["continuous_camera_streaming", "off_board_frame_upload", "homeserver_voice_transport", "wifi_provisioning", "signed_firmware", "authenticated_cloud_enrollment", "tracky_device_telemetry"],
+  "status": "development_not_hardware_qualified"
+}

@@ -1,0 +1,77 @@
+name: S31 Screen Camera Bench v2
+on:
+  pull_request:
+    paths:
+      - 'hardware/s31-screen-camera/**'
+      - 'tools/s31-screen-camera/**'
+      - 'tests/s31-screen-camera/**'
+      - '.github/workflows/s31-screen-camera-bench.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'hardware/s31-screen-camera/**'
+      - 'tools/s31-screen-camera/**'
+      - 'tests/s31-screen-camera/**'
+      - '.github/workflows/s31-screen-camera-bench.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  protocol-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test local host protocol and source safety
+        run: python -m unittest discover -s tests/s31-screen-camera -v
+      - name: Compile protocol C with sanitizers
+        run: |
+          gcc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
+            hardware/s31-screen-camera/main/s31_core.c tests/s31-screen-camera/test_core.c -Ihardware/s31-screen-camera/main -o /tmp/s31-core-test
+          /tmp/s31-core-test
+  protocol-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test on Windows and check UI startup
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests/s31-screen-camera -v
+          python -m py_compile tools/s31-screen-camera/s31_gui.py tools/s31-screen-camera/s31_bench.py
+  s31-firmware:
+    runs-on: ubuntu-24.04
+    container:
+      image: espressif/idf:v6.1.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile ESP32-S31 firmware with pinned IDF
+        shell: bash
+        working-directory: hardware/s31-screen-camera
+        run: |
+          idf.py set-target esp32s31
+          idf.py build
+          test -s build/bootloader/bootloader.bin
+          test -s build/partition_table/partition-table.bin
+          test -s build/vp3_s31_screen_camera_bench.bin
+          python - <<'PY'
+          import json, pathlib
+          p=pathlib.Path('build/project_description.json')
+          j=json.loads(p.read_text())
+          assert j['target']=='esp32s31',j
+          print('Firmware built for:',j['target'])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: s31-firmware-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            hardware/s31-screen-camera/build/bootloader/bootloader.bin
+            hardware/s31-screen-camera/build/partition_table/partition-table.bin
+            hardware/s31-screen-camera/build/vp3_s31_screen_camera_bench.bin
+            hardware/s31-screen-camera/build/flasher_args.json
+            hardware/s31-screen-camera/build/project_description.json
