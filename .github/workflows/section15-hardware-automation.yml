@@ -2,6 +2,7 @@ name: Section 15 Hardware and Device Automation
 
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
     paths:
       - 'app/services/room_device_automation.py'
       - 'app/services/hardware_adapters.py'
@@ -10,6 +11,9 @@ on:
       - 'app/room_device_api.py'
       - 'ui/room-device-automation.js'
       - 'tests/hardware_automation_section15.py'
+      - 'tools/connected-devices/**'
+      - 'contracts/connected-devices/**'
+      - 'tests/connected_device_client_v1.py'
       - '.github/workflows/section15-hardware-automation.yml'
   push:
     branches: [main]
@@ -21,6 +25,9 @@ on:
       - 'app/room_device_api.py'
       - 'ui/room-device-automation.js'
       - 'tests/hardware_automation_section15.py'
+      - 'tools/connected-devices/**'
+      - 'contracts/connected-devices/**'
+      - 'tests/connected_device_client_v1.py'
       - '.github/workflows/section15-hardware-automation.yml'
   workflow_dispatch:
 
@@ -47,6 +54,8 @@ jobs:
         with:
           node-version: '24'
       - run: pip install -r requirements.txt
+      - name: Kit HTTPS client and pinned Cloud contract
+        run: python tests/connected_device_client_v1.py
       - name: Device authority, acknowledgements, atomic suggestions and silent controllers
         run: python tests/hardware_automation_section15.py
       - name: Retained device, approval and automation behavior

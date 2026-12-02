@@ -1,0 +1,21 @@
+{
+  "protocol": "vp3.device.v1",
+  "heartbeat_seconds": 30,
+  "stale_seconds": 90,
+  "pairing_seconds": 300,
+  "session_seconds": 3600,
+  "command_seconds": 60,
+  "clock_skew_seconds": 120,
+  "max_control_bytes": 16384,
+  "permissions": ["device.connect", "device.state.report", "announcement.receive", "announcement.acknowledge"],
+  "component_states": ["unknown", "ready", "unavailable", "error"],
+  "profiles": {
+    "audio-starter-v1": {"label": "Audio Starter", "components": ["controller", "microphone", "speaker", "power"]},
+    "screen-camera-starter-v1": {"label": "Screen + Camera Starter", "components": ["controller", "microphone", "speaker", "display", "touch", "camera", "power"]}
+  },
+  "measurements": {
+    "controller": {"uptime_seconds": [0, 2147483647], "free_heap_bytes": [0, 1073741824]},
+    "power": {"supply_mv": [0, 30000], "battery_percent": [0, 100]}
+  },
+  "event_types": ["device.heartbeat", "device.state.report", "device.session.close", "announcement.acknowledge"]
+}

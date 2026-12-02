@@ -1,0 +1,5 @@
+# These files are vendored byte-for-byte from the pinned Cloud source. Keep the
+# canonical digests valid even when Git for Windows enables core.autocrlf.
+/tools/connected-devices/client_v1.py text eol=lf
+/tools/connected-devices/simulate.py text eol=lf
+/contracts/connected-devices/v1.json text eol=lf
