@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include <linux/videodev2.h>
 #include "esp_video_init.h"
+#include "esp_video_device.h"
 #include "bsp/esp-bsp.h"
 #include "esp_err.h"
 #include "esp_log.h"
