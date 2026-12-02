@@ -76,7 +76,7 @@ a byte length and SHA256 in the package index. The ZIP is extracted and checked
 before publication; source edits, dependency drift and missing notices block it.
 
 Open `START-HERE.html` in the extracted package. Use the Python/esptool environment
-from ESP-IDF 6.1.1 for S31 flashing; the Audio Starter's esptool 4.8.1 is a different
+from ESP-IDF 6.1.1 for S31 flashing, or install the pinned pyserial 3.5/esptool 5.6.0 requirements; the Audio Starter's esptool 4.8.1 is a different
 board runtime. Run `python tools/flash_prebuilt.py verify --package-dir .`.
 After reviewing its manifest SHA256 and the physical PCB/COM port, the explicit
 flash command is `python tools/flash_prebuilt.py flash --package-dir . --port COMx

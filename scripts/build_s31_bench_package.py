@@ -93,7 +93,7 @@ GUIDE='''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewpo
 <title>VP3 Screen + Camera bench</title><style>body{font:17px/1.55 system-ui;max-width:760px;margin:48px auto;padding:0 24px;color:#14283d}code{background:#eef3f7;padding:2px 5px}li{margin:12px 0}</style>
 <h1>VP3 Screen + Camera bench</h1><p>For the printed ESP32-S31-Korvo-1 V1.1 board only. This is a local bench with unverified physical acceptance.</p>
 <ol><li>Verify the ZIP SHA256 against the reviewed GitHub Actions artifact. Extract the complete archive.</li>
-<li>Use Python from the ESP-IDF 6.1.1 environment, including its S31-capable esptool. Install <code>pyserial==3.5</code> in that environment. The Audio Starter flasher runtime is a different target.</li>
+<li>Use Python 3.12 or the ESP-IDF 6.1.1 Python environment. Run <code>python -m pip install -r tools/requirements.txt</code> (pyserial 3.5 and S31-capable esptool 5.6.0). The Audio Starter flasher runtime is a different target.</li>
 <li>Open a terminal in the extracted directory. Run <code>python tools/flash_prebuilt.py verify --package-dir .</code>. Review the printed manifest SHA256.</li>
 <li>Check the physical PCB and explicit COM port. Follow <a href="source/hardware/s31-screen-camera/README.md">the flashing guide</a>, supplying the exact reviewed manifest SHA256. Flashing changes board firmware; verification alone does not.</li>
 <li>Run <code>python tools/s31_gui.py</code>, select the matching port, and explicitly choose each test. Record actual sound, display, touch and camera observations separately.</li></ol>
