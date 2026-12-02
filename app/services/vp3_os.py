@@ -110,6 +110,13 @@ def profile_definition(profile: str | None = None) -> dict[str, Any]:
     }
 
 
+def observed_boolean(value: Any, field: str) -> bool:
+    """Observations require real booleans, including at the trusted driver hook."""
+    if not isinstance(value, bool):
+        raise ValueError(f"Hardware {field} must be a boolean")
+    return value
+
+
 def report_hardware_state(component: str, *, present: bool, ready: bool, metadata: dict[str, Any] | None = None) -> None:
     """Driver-facing v0.10 reporting hook.
 
@@ -121,22 +128,26 @@ def report_hardware_state(component: str, *, present: bool, ready: bool, metadat
     key = _text(component, 64).lower()
     if key not in _HARDWARE_KEYS:
         raise ValueError("Unsupported VP3 OS hardware component")
+    present = observed_boolean(present, "present")
+    ready = observed_boolean(ready, "ready")
+    if metadata is not None and not isinstance(metadata, dict):
+        raise ValueError("Hardware metadata must be an object")
     safe_metadata: dict[str, Any] = {}
     raw = metadata if isinstance(metadata, dict) else {}
     if key == "privacy_switch":
-        safe_metadata["engaged"] = bool(raw.get("engaged"))
-        safe_metadata["physical_disconnect"] = bool(raw.get("physical_disconnect"))
+        safe_metadata["engaged"] = observed_boolean(raw.get("engaged", False), "engaged")
+        safe_metadata["physical_disconnect"] = observed_boolean(raw.get("physical_disconnect", False), "physical_disconnect")
         powered = raw.get("microphone_powered")
-        safe_metadata["microphone_powered"] = bool(powered) if powered is not None else None
+        safe_metadata["microphone_powered"] = observed_boolean(powered, "microphone_powered") if powered is not None else None
     elif key == "agent_button":
-        safe_metadata["pressed"] = bool(raw.get("pressed"))
+        safe_metadata["pressed"] = observed_boolean(raw.get("pressed", False), "pressed")
     elif key == "storage":
         safe_metadata["bytes_total"] = max(0, int(raw.get("bytes_total") or 0))
         safe_metadata["bytes_free"] = max(0, int(raw.get("bytes_free") or 0))
     elif key == "accelerator":
         safe_metadata["kind"] = _text(raw.get("kind"), 80)
     elif key == "presence_sensor":
-        safe_metadata["occupied"] = bool(raw.get("occupied"))
+        safe_metadata["occupied"] = observed_boolean(raw.get("occupied", False), "occupied")
 
     with _STATE_LOCK:
         _REPORTED_HARDWARE[key] = {

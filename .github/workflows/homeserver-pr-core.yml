@@ -53,7 +53,9 @@ jobs:
           python tests/shared_context_snapshot_coverage.py
           node tests/shared_context_permissions_ui.mjs
       - name: Section 15 device command and hardware lifecycle
-        run: python tests/hardware_automation_section15.py
+        run: |
+          python tests/hardware_automation_section15.py
+          python tests/hardware_observation_boundary.py
       - name: Section 16 app control and plugin lifecycle
         run: |
           python tests/apps_plugins_section16.py
