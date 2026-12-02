@@ -48,3 +48,20 @@ and physical cancellation latency must still be measured on the pinned hardware.
 
 Host-based firmware tests exercise the actual main.c operation paths with hardware
 doubles. They do not establish LCD, sensor, acoustic or electrical acceptance.
+
+## Image integrity before flashing
+
+The source and prebuilt flashers validate the actual S31 chip header (ID 32),
+DIO/16MB/80MHz layout, every segment boundary, XOR checksum, appended SHA256,
+application descriptor/project/version, and the complete NVS/PHY/factory partition
+table plus MD5. Only the three fixed offsets are written; neither erase-all nor
+package-supplied command arguments are executed. A flash requires an explicit
+local port, printed-board confirmation and the exact reviewed manifest/snapshot
+SHA256. Checked image bytes are staged privately and Python invokes the installed
+S31-capable esptool in isolated mode. Never use an unrelated older esptool.
+
+These checks establish file integrity and target compatibility, **not publisher
+authentication, signed updates, anti-rollback fuses or physical acceptance**.
+An interrupted/failed vendor process is not retried automatically and its result
+remains unverified until the board is inspected and recovered. Prebuilt packages
+must include `s31_image_validation.py` beside the flashing scripts.

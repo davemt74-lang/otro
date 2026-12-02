@@ -82,7 +82,7 @@ def report(port:str,command:str,records:list[dict],error:str|None=None,operator:
 class SerialBench:
     """One reader, bounded framing, serialised writes, no mutation retries."""
     def __init__(self,port:str,timeout:float=10,serial_factory=None,id_factory=None):
-        if not isinstance(port,str) or not re.fullmatch(r'COM[1-9][0-9]{0,2}|/dev/[A-Za-z0-9_./-]{1,100}',port):
+        if not isinstance(port,str) or not re.fullmatch(r'COM[1-9][0-9]{0,2}|/dev/(?:tty(?:USB|ACM|S)[0-9]+|cu[.](?:usbserial|usbmodem|wchusbserial)[A-Za-z0-9_.-]{1,60}|pts/[0-9]+|serial/by-id/[A-Za-z0-9_:.-]{1,100})',port):
             raise ValueError('Select an explicit local serial port')
         if not (0.2<=timeout<=30):raise ValueError('timeout out of range')
         self.port=port;self.timeout=timeout;self.factory=serial_factory
