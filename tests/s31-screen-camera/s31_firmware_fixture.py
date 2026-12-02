@@ -2,7 +2,7 @@
 import hashlib
 import struct
 
-def image(*,app=False,chip=32,version='0.3.0',project='vp3_s31_screen_camera_bench'):
+def image(*,app=False,chip=32,version='0.3.1',project='vp3_s31_screen_camera_bench'):
     header=bytearray(struct.pack('<BBBBI',0xE9,1,2,0x4F,0x2F0800C6)+b'\0'*16)
     struct.pack_into('<H',header,12,chip);header[23]=1
     payload=bytearray(b'\x12\x34\x56\x78'*64)

@@ -20,7 +20,7 @@ class Layout(unittest.TestCase):
         self.project = Path(self.temp.name)
         build = self.project / "build"
         build.mkdir()
-        (build / "project_description.json").write_text(json.dumps({"target":"esp32s31","project_version":"0.3.0"}))
+        (build / "project_description.json").write_text(json.dumps({"target":"esp32s31","project_version":"0.3.1"}))
         self.args = {"flash_files":flash.EXPECTED_FILES,
                      "extra_esptool_args":{"chip":"esp32s31"},
                      "flash_settings":{"flash_mode":"dio","flash_size":"16MB","flash_freq":"80m"}}

@@ -5,6 +5,7 @@ static void reset_fixture(void) {
     free(clip);clip=NULL;clip_len=0;
     fake_close_fail=false;fake_streamoff_fail=false;fake_canvas_fail=false;fake_task_fail=false;
     fake_cancel_on_read=false;fake_read_fail=false;
+    fake_label_fail_at=fake_label_calls=0;fake_screen_missing=false;
     fake_reads=fake_writes=fake_captures=fake_deletes=fake_unmaps=0;
     fake_time=0;fake_bytes_used=80*80*2;fake_stride=160;
     fake_log[0]=0;fake_log_size=0;fake_job=NULL;fake_job_arg=NULL;
@@ -18,9 +19,20 @@ static void reset_fixture(void) {
 static void run_job(void) {assert(fake_job);void(*job)(void*)=fake_job;void *arg=fake_job_arg;fake_job=NULL;job(arg);}
 static void fake_read_hook(void) {process("CANCEL","CANCEL01");}
 int main(void) {
+    // Real initialization must not dereference an allocation failure in LVGL.
+    for(int failure=1;failure<=2;failure++) {
+        reset_fixture();display_ready=touch_ready=false;status_label=NULL;
+        fake_label_fail_at=failure;screen_init();
+        assert(!display_ready&&!touch_ready&&status_label==NULL);
+        assert(strstr(fake_log,"DISPLAY|1|error")&&!strstr(fake_log,"initialized"));
+    }
+    reset_fixture();display_ready=touch_ready=false;status_label=NULL;
+    fake_screen_missing=true;screen_init();assert(!display_ready&&!touch_ready&&fake_label_calls==0);
+    reset_fixture();display_ready=touch_ready=false;status_label=NULL;
+    screen_init();assert(display_ready&&touch_ready&&status_label);
     reset_fixture();process("HELLO","HELLO001");process("STATUS","STATUS01");
     assert(fake_reads==0&&fake_writes==0&&fake_captures==0);
-    assert(strstr(fake_log,"board=espressif.s31-korvo-1.1_1;firmware=0.3.0;last=0"));
+    assert(strstr(fake_log,"board=espressif.s31-korvo-1.1_1;firmware=0.3.1;last=0"));
     reset_fixture();process("AUDIO_RECORD","RECORD01");assert(busy);run_job();
     assert(!busy&&!fault&&clip_len==96000&&fake_reads==150);
     assert(strstr(fake_log,"recorded_bytes=96000"));

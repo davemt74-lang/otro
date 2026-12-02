@@ -95,21 +95,25 @@ static void screen_init(void) {
     if (!disp) {event("BOOT00","DISPLAY","error");return;}
     if (bsp_display_lock(1000)) {
         lv_obj_t *root=lv_screen_active();
-        lv_obj_set_style_bg_color(root,lv_color_hex(0x15263B),0);
-        lv_obj_t *label=lv_label_create(root);
-        lv_label_set_text(label,"VP3 SCREEN + CAMERA / S31 BENCH");
-        lv_obj_set_style_text_color(label,lv_color_white(),0);
-        lv_obj_align(label,LV_ALIGN_TOP_MID,0,24);
-        status_label=lv_label_create(root);
-        lv_label_set_text(status_label,"USB only | No media uploaded");
-        lv_obj_set_style_text_color(status_label,lv_color_hex(0x89D8B0),0);
-        lv_obj_align(status_label,LV_ALIGN_BOTTOM_MID,0,-20);
-        lv_obj_add_event_cb(root,touch_cb,LV_EVENT_PRESSED,NULL);
+        lv_obj_t *label=root?lv_label_create(root):NULL;
+        if (label) {
+            status_label=lv_label_create(root);
+            if (status_label) {
+                lv_obj_set_style_bg_color(root,lv_color_hex(0x15263B),0);
+                lv_label_set_text(label,"VP3 SCREEN + CAMERA / S31 BENCH");
+                lv_obj_set_style_text_color(label,lv_color_white(),0);
+                lv_obj_align(label,LV_ALIGN_TOP_MID,0,24);
+                lv_label_set_text(status_label,"USB only | No media uploaded");
+                lv_obj_set_style_text_color(status_label,lv_color_hex(0x89D8B0),0);
+                lv_obj_align(status_label,LV_ALIGN_BOTTOM_MID,0,-20);
+                lv_obj_add_event_cb(root,touch_cb,LV_EVENT_PRESSED,NULL);
+                display_ready=true;
+            } else lv_obj_delete(label);
+        }
         bsp_display_unlock();
-        display_ready=status_label!=NULL;
     }
-    bsp_display_backlight_on();
-    touch_ready=bsp_display_get_input_dev()!=NULL;
+    if (display_ready) bsp_display_backlight_on();
+    touch_ready=display_ready&&bsp_display_get_input_dev()!=NULL;
     event("BOOT00","DISPLAY",display_ready?"initialized":"error");
     event("BOOT00","TOUCH",touch_ready?"initialized":"error");
 }

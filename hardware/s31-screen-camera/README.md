@@ -1,4 +1,4 @@
-# VP3 Screen + Camera Starter SDK — S31 Korvo v0.3.0
+# VP3 Screen + Camera Starter SDK — S31 Korvo v0.3.1
 
 **Target:** Espressif ESP32-S31-Korvo-1 **V1.1** only, ESP32-S31-WROOM-3. The board uses a dual microphone ES8389 codec, 4.3-inch 800 × 480 RGB touchscreen (GT1151), and a DVP camera (OV3660 or SC101IOT by hardware lot). This **local USB bench** is not a production installer, firmware attestation, or a cloud-connected SDK.
 
@@ -16,7 +16,7 @@
 1. Confirm the **printed PCB revision V1.1** and cable connections. Verify speaker connector and power requirements using official Espressif guide. Use a rated **5 V / 3 A wall adapter** for initial testing; the Voltaic V25 2 A output is not a substitute for high-load bench power.
 2. Install ESP-IDF **6.1.1** with ESP32-S31 toolchain support; activate its environment and ensure `idf.py` is on PATH. ESP32-S31 has preview-level support in the 6.1 release family. Use the **UART USB-C** port for serial/flash.
 3. In `hardware/s31-screen-camera`, run `idf.py set-target esp32s31 && idf.py build`. Registered BSP: `espressif/esp32_s31_korvo_1==1.1.0`.
-4. Run `python tools/s31-screen-camera/build_and_flash.py flash --port COMx --confirm-board S31-KORVO-1-V1.1`. **Do not flash if revision or installed firmware layout is unknown**. Flashing can overwrite an existing application. For published binaries verify source/build provenance and image manifests before flashing.
+4. Run `python tools/s31-screen-camera/build_and_flash.py verify`, review the printed snapshot SHA256, then run `python tools/s31-screen-camera/build_and_flash.py flash --port COMx --confirm-board S31-KORVO-1-V1.1 --expected-manifest-sha256 REVIEWED_SHA256` (replace both placeholders). **Do not flash if revision or installed firmware layout is unknown**. Flashing can overwrite an existing application. For published binaries verify source/build provenance and image manifests before flashing.
 5. Run `python tools/s31-screen-camera/s31_gui.py` (installs pinned `pyserial==3.5` and starts the Python GUI), select the USB/UART port manually, and test HELLO, STATUS, SCREEN_TEST, TOUCH_TEST, CAMERA_SHOT, CAMERA_OFF, AUDIO_RECORD, AUDIO_PLAY and AUDIO_TONE. Export a separate report before disconnecting.
 
 ## Evidence and limits
@@ -29,7 +29,7 @@ Official source references: https://docs.espressif.com/projects/esp-dev-kits/en/
 
 ## v0.3 audit fixes and compatibility
 
-Use the v0.3.0 firmware and v3 host together. The host rejects v2/unknown firmware
+Use the v0.3.1 firmware and v3 host together. The host rejects v2/unknown firmware
 before issuing media commands. HELLO is read-only; every other request must carry
 the current boot ID, and mutations consume the next sequence even when rejected
 by busy/readiness checks. Every response includes the boot ID. Lost mutation
@@ -65,3 +65,24 @@ authentication, signed updates, anti-rollback fuses or physical acceptance**.
 An interrupted/failed vendor process is not retried automatically and its result
 remains unverified until the board is inspected and recovered. Prebuilt packages
 must include `s31_image_validation.py` beside the flashing scripts.
+
+## Verified release package
+
+The S31 workflow compiles the actual board target, checks the generated images,
+and builds a complete source-bound bench ZIP with `scripts/build_s31_bench_package.py`.
+It retains the exact dependency lock, generated configuration and build metadata,
+component notices, original source and matching v0.3.1 host tools. Every file has
+a byte length and SHA256 in the package index. The ZIP is extracted and checked
+before publication; source edits, dependency drift and missing notices block it.
+
+Open `START-HERE.html` in the extracted package. Use the Python/esptool environment
+from ESP-IDF 6.1.1 for S31 flashing; the Audio Starter's esptool 4.8.1 is a different
+board runtime. Run `python tools/flash_prebuilt.py verify --package-dir .`.
+After reviewing its manifest SHA256 and the physical PCB/COM port, the explicit
+flash command is `python tools/flash_prebuilt.py flash --package-dir . --port COMx
+--confirm-board S31-KORVO-1-V1.1 --expected-manifest-sha256 REVIEWED_SHA256`.
+Run `python tools/s31_gui.py` for local tests. Verification does not operate hardware.
+
+Display initialization now rejects missing screens and failed label allocation
+without calling LVGL with a null object or enabling an unusable touch test.
+Actual startup allocation failures are tested in the compiled firmware harness.

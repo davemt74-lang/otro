@@ -5,6 +5,7 @@ on:
       - 'hardware/s31-screen-camera/**'
       - 'tools/s31-screen-camera/**'
       - 'tests/s31-screen-camera/**'
+      - 'scripts/build_s31_bench_package.py'
       - '.github/workflows/s31-screen-camera-bench.yml'
   push:
     branches: [main]
@@ -12,6 +13,7 @@ on:
       - 'hardware/s31-screen-camera/**'
       - 'tools/s31-screen-camera/**'
       - 'tests/s31-screen-camera/**'
+      - 'scripts/build_s31_bench_package.py'
       - '.github/workflows/s31-screen-camera-bench.yml'
   workflow_dispatch:
 permissions:
@@ -75,6 +77,12 @@ jobs:
           assert j['project_version']==version,j
           print('Firmware built for:',j['target'])
           PY
+      - name: Assemble and verify complete extracted bench package
+        shell: bash
+        run: |
+          source /opt/esp/idf/export.sh
+          python scripts/build_s31_bench_package.py --build-dir hardware/s31-screen-camera/build \
+            --output s31-bench-${{ github.sha }}.zip --build-run-id '${{ github.run_id }}'
       - uses: actions/upload-artifact@v4
         with:
           name: s31-firmware-${{ github.sha }}
@@ -87,3 +95,8 @@ jobs:
             hardware/s31-screen-camera/build/project_description.json
             hardware/s31-screen-camera/dependencies.lock
             hardware/s31-screen-camera/sdkconfig
+      - uses: actions/upload-artifact@v4
+        with:
+          name: s31-bench-${{ github.sha }}
+          if-no-files-found: error
+          path: s31-bench-${{ github.sha }}.zip

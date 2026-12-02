@@ -20,8 +20,8 @@ def command(argv):
     result=subprocess.run(argv,cwd=PROJECT,check=False)
     if result.returncode:raise SystemExit(result.returncode)
 
-def built_snapshot():
-    build=(PROJECT/'build').resolve()
+def built_snapshot(build:Path|None=None):
+    build=(build if build is not None else PROJECT/'build').resolve()
     desc=strict_json(regular_bytes(build,'project_description.json',1024*1024))
     args=strict_json(regular_bytes(build,'flasher_args.json',16384))
     if desc.get('target')!=BOARD:raise ValueError('Not an esp32s31 firmware build')

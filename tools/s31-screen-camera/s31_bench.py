@@ -10,9 +10,10 @@ import threading
 import time
 import uuid
 
+sys.dont_write_bytecode=True
 PROTO="vp3.s31-bench.v3"
 BOARD="espressif.s31-korvo-1.1_1"
-FIRMWARE="0.3.0"
+FIRMWARE="0.3.1"
 COMMANDS=("HELLO","STATUS","SCREEN_TEST","TOUCH_TEST","CAMERA_SHOT","CAMERA_OFF",
           "AUDIO_RECORD","AUDIO_PLAY","AUDIO_TONE","AUDIO_CLEAR","CANCEL","HELP")
 ASYNC={"CAMERA_SHOT","AUDIO_RECORD","AUDIO_PLAY","AUDIO_TONE"}

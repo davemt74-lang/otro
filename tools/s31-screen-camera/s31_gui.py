@@ -2,16 +2,18 @@
 from __future__ import annotations
 from datetime import datetime
 import json
+import sys
 from pathlib import Path
 import threading
 import tkinter as tk
 from tkinter import filedialog,messagebox,ttk
+sys.dont_write_bytecode=True
 from s31_bench import COMMANDS,SerialBench,operation_succeeded,report,safe_report_write
 
 class BenchGUI(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title('VP3 Screen + Camera Bench v0.3.0')
+        self.title('VP3 Screen + Camera Bench v0.3.1')
         self.geometry('790x575');self.minsize(610,480)
         self.busy=False;self.current=None;self.last_report=None;self.closing=False;self.close_cancelled=False
         self.port=tk.StringVar();self.status=tk.StringVar(value='No device tested. Physical acceptance unverified.')
