@@ -144,13 +144,27 @@ class AudioPackageTests(unittest.TestCase):
                 with self.assertRaises(pv.PackageError):
                     pv.validate_package(self.root)
 
-    def test_path_escape_reserved_names_and_case_collisions_rejected(self):
+    def test_path_escape_and_reserved_names_rejected(self):
         for path in ("../payload.bin", "/tmp/payload", "firmware/../app.bin", "C:/app.bin", "a\\b", "a//b", "NUL", "AUX.txt", "name. "):
             with self.subTest(path=path), self.assertRaises(pv.PackageError):
                 pv.safe_path(path)
-        (self.root / "start-here.txt").write_text("case collision")
+
+    def test_case_colliding_manifest_paths_rejected_on_any_filesystem(self):
+        manifest = write_index(self.root)
+        declarations = dict(manifest["files"])
+        declarations["start-here.txt"] = dict(declarations["START-HERE.txt"])
+        write_index(self.root, files=declarations)
+        with self.assertRaisesRegex(pv.PackageError, "reserved or duplicate path"):
+            pv.validate_package(self.root)
+
+    def test_distinct_case_colliding_filesystem_entries_rejected(self):
+        original = self.root / "START-HERE.txt"
+        alternate = self.root / "start-here.txt"
+        alternate.write_text("case collision")
+        if original.samefile(alternate):
+            self.skipTest("This filesystem aliases differently cased names; manifest collision coverage runs separately")
         write_index(self.root)
-        with self.assertRaises(pv.PackageError):
+        with self.assertRaisesRegex(pv.PackageError, "Case-colliding package paths"):
             pv.validate_package(self.root)
 
     @unittest.skipUnless(hasattr(os, "symlink") and os.name != "nt", "Unprivileged Unix symlink fixture")
@@ -325,7 +339,7 @@ class AudioPackageTests(unittest.TestCase):
         source.parent.mkdir(exist_ok=True)
         source.write_text("# Source entrypoint fixture")
         with patch.object(flash, "__file__", str(source)):
-            self.assertEqual(flash.default_package_root(), self.root)
+            self.assertEqual(flash.default_package_root().resolve(), self.root.resolve())
 
 
 if __name__ == "__main__":
