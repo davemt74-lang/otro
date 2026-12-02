@@ -14,6 +14,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <linux/videodev2.h>
+#include "esp_video_init.h"
 #include "bsp/esp-bsp.h"
 #include "esp_err.h"
 #include "esp_log.h"
@@ -29,7 +30,6 @@
 #define CHUNK 640
 #define AUDIO_SIZE (RATE*2*AUDIO_SECONDS)
 #define VIDEO_WAIT_MS 2500
-static const char *TAG="vp3-s31";
 static volatile bool cancel_requested=false;
 static volatile bool busy=false;
 static bool display_ready=false,touch_ready=false,camera_ready=false,audio_ready=false;
@@ -145,9 +145,12 @@ static void camera_shot(const char *req) {
                         int u=(int)pixels[pair]-128,v=(int)pixels[pair+2]-128;
                         int yv=pixels[pair+1+((si/2)%2)*2];
                         int r=yv+((1436*v)>>10),g=yv-((352*u+731*v)>>10),bl=yv+((1815*u)>>10);
-                        if(r<0)r=0;if(r>255)r=255;
-                        if(g<0)g=0;if(g>255)g=255;
-                        if(bl<0)bl=0;if(bl>255)bl=255;
+                        if(r<0)r=0;
+                        if(r>255)r=255;
+                        if(g<0)g=0;
+                        if(g>255)g=255;
+                        if(bl<0)bl=0;
+                        if(bl>255)bl=255;
                         uint16_t rgb=((uint16_t)(r>>3)<<11)|((uint16_t)(g>>2)<<5)|(uint16_t)(bl>>3);
                         next[di]=(uint8_t)(rgb&255);next[di+1]=(uint8_t)(rgb>>8);
                     } else {
