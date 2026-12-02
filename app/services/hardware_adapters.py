@@ -95,25 +95,34 @@ def config() -> AdapterConfig:
 
 
 def _safe_component_state(component: str, raw: Any) -> dict[str, Any]:
-    item = raw if isinstance(raw, dict) else {}
+    if not isinstance(raw, dict):
+        raise HardwareAdapterError("Hardware component state must be an object.")
+    item = raw
+    def boolean(field: str) -> bool:
+        try:
+            return vp3_os.observed_boolean(item.get(field, False), field)
+        except ValueError as exc:
+            raise HardwareAdapterError(str(exc)) from exc
     state: dict[str, Any] = {
-        "present": bool(item.get("present")),
-        "ready": bool(item.get("ready")),
+        "present": boolean("present"),
+        "ready": boolean("ready"),
     }
     if component == "agent_button":
-        state["pressed"] = bool(item.get("pressed"))
+        state["pressed"] = boolean("pressed")
     elif component == "privacy_switch":
-        state["engaged"] = bool(item.get("engaged"))
-        state["physical_disconnect"] = bool(item.get("physical_disconnect"))
+        if state["present"] and state["ready"] and "engaged" not in item:
+            raise HardwareAdapterError("A ready privacy switch requires its current position.")
+        state["engaged"] = boolean("engaged")
+        state["physical_disconnect"] = boolean("physical_disconnect")
         power = item.get("microphone_powered")
-        state["microphone_powered"] = bool(power) if power is not None else None
+        state["microphone_powered"] = boolean("microphone_powered") if power is not None else None
     elif component == "storage":
         state["bytes_total"] = _safe_nonnegative_int(item.get("bytes_total"))
         state["bytes_free"] = _safe_nonnegative_int(item.get("bytes_free"))
     elif component == "accelerator":
         state["kind"] = _bounded_text(item.get("kind"), 80)
     elif component == "presence_sensor":
-        state["occupied"] = bool(item.get("occupied"))
+        state["occupied"] = boolean("occupied")
     return state
 
 
@@ -202,6 +211,19 @@ def normalize_controller_message(message: Any) -> dict[str, Any]:
         }
 
     raise HardwareAdapterError("Hardware controller message type is not supported.")
+
+
+def _wire_object(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("Duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def _invalid_json_constant(value: str) -> Any:
+    raise ValueError("Non-JSON numeric constant")
 
 
 class HardwareAdapterManager:
@@ -343,8 +365,9 @@ class HardwareAdapterManager:
             if len(line) > MAX_LINE_BYTES:
                 raise HardwareAdapterError("Hardware controller message exceeded the size limit.")
             try:
-                message = json.loads(line.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                message = json.loads(line.decode("utf-8"), object_pairs_hook=_wire_object,
+                                     parse_constant=_invalid_json_constant)
+            except (UnicodeDecodeError, ValueError, RecursionError) as exc:
                 raise HardwareAdapterError("Hardware controller sent invalid JSON.") from exc
             accepted = self.handle_message(message)
             received = time.monotonic()
@@ -468,6 +491,11 @@ class HardwareAdapterManager:
             for value in controller.get("capabilities", [])
             if isinstance(value, str)
         }
+        declared_components = {
+            str(value)
+            for value in controller.get("components", [])
+            if isinstance(value, str) and str(value) in vp3_os.hardware_keys()
+        }
         privacy_engaged = bool(privacy.get("engaged")) if isinstance(privacy, dict) else False
         physical_disconnect = bool(
             isinstance(privacy, dict)
@@ -481,20 +509,17 @@ class HardwareAdapterManager:
             else None
         )
         privacy_fault = bool(
-            isinstance(privacy, dict)
+            ("privacy_switch" in declared_components and not (
+                isinstance(privacy, dict) and privacy.get("present") is True and privacy.get("ready") is True
+            )) or (isinstance(privacy, dict)
             and privacy_engaged
             and (
                 not physical_disconnect
                 or not power_sense_supported
                 or microphone_powered is not False
-            )
+            ))
         )
 
-        declared_components = {
-            str(value)
-            for value in controller.get("components", [])
-            if isinstance(value, str) and str(value) in vp3_os.hardware_keys()
-        }
         for missing in sorted(declared_components.difference(components.keys())):
             vp3_os.report_hardware_state(missing, present=False, ready=False)
 
@@ -531,7 +556,7 @@ class HardwareAdapterManager:
             mic_ready = bool(mic.get("ready"))
             # A physically engaged privacy switch makes microphone capture
             # unavailable regardless of what the USB audio device reports.
-            if privacy_engaged:
+            if privacy_engaged or privacy_fault:
                 mic_ready = False
             vp3_os.report_hardware_state(
                 "microphone",
