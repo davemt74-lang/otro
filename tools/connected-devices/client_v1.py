@@ -232,6 +232,7 @@ class DeviceClient:
         if speaker_error:
             components["speaker"] = {"state": "error", "error_code": "simulated_codec_error"}
         receipt = self.event("device.state.report", {"firmware_version": "simulated",
+            "source": "simulation", "board_link": "unverified",
             "sdk_version": "vp3-python-simulator-1", "components": components})
         self._last_report = time.monotonic()
         return receipt
