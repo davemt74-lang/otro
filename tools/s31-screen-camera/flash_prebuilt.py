@@ -52,16 +52,16 @@ def validate_package(root: Path) -> dict:
         data = path.read_bytes()
         if not (0 < len(data) <= LIMITS[offset]):
             raise ValueError("Image length exceeds partition")
-        if offset != "0x8000" and data[:1] != b"\\xe9":
+        if offset != "0x8000" and data[:1] != bytes((0xE9,)):
             raise ValueError("Invalid bootable ESP image")
-        if offset == "0x8000" and data[:2] != b"\\xaa\\x50":
+        if offset == "0x8000" and data[:2] != bytes.fromhex("AA50"):
             raise ValueError("Invalid ESP partition table")
         if spec.get("bytes") != len(data) or spec.get("sha256") != hashlib.sha256(data).hexdigest():
             raise ValueError("Image hash mismatch: " + name)
     return manifest
 
 def build_command(port: str, root: Path) -> list[str]:
-    if not re.fullmatch(r"COM[1-9][0-9]{0,2}|/dev/(?:ttyUSB|ttyACM|cu\\.usbserial|cu\\.wchusbserial)[\\w.-]{0,60}", port):
+    if not re.fullmatch(r"COM[1-9][0-9]{0,2}|/dev/(?:ttyUSB|ttyACM|cu[.]usbserial|cu[.]wchusbserial)[A-Za-z0-9_.-]{0,60}", port):
         raise ValueError("Select an explicit supported COM/serial port")
     return [sys.executable, "-m", "esptool", "--chip", CHIP, "--port", port,
             "--baud", "460800", "--before", "default-reset", "--after", "hard-reset",
@@ -97,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         print("Flash process finished. Real LCD, camera, touch and audio tests remain unverified.")
         return 0
     except (ValueError, OSError, RuntimeError, KeyError, json.JSONDecodeError) as exc:
-        parser.exit(1, f"Firmware verification/flash rejected: {exc}\\n")
+        parser.exit(1, "Firmware verification/flash rejected: " + str(exc) + chr(10))
 
 if __name__ == "__main__":
     raise SystemExit(main())
