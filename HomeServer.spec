@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_submodules, collect_data_files
 
 livekit_datas, livekit_binaries, livekit_hiddenimports = collect_all('livekit')
@@ -16,6 +17,7 @@ a = Analysis(
     pathex=['.'],
     binaries=livekit_binaries + sounddevice_binaries + cv2_binaries + playwright_binaries,
     datas=[
+        ('VP3_LINKED_RELEASE.json', '.'),
         ('database/schema.sql', 'database'),
         ('database/knowledge_collections.sql', 'database'),
         ('database/agent_voice_profiles.sql', 'database'),
@@ -37,7 +39,7 @@ a = Analysis(
         ('database/agent_mission_schedules.sql', 'database'),
         ('database/migrations', 'database/migrations'),
         ('ui', 'ui'),
-    ] + livekit_datas + sounddevice_datas + cv2_datas + playwright_datas + collect_data_files('tzdata'),
+    ] + ([('VP3_RELEASE_IDENTITY.json', '.')] if Path('VP3_RELEASE_IDENTITY.json').is_file() else []) + livekit_datas + sounddevice_datas + cv2_datas + playwright_datas + collect_data_files('tzdata'),
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

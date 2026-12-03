@@ -3,6 +3,11 @@ name: HomeServer CI
 on:
   pull_request:
     paths:
+      - 'VP3_LINKED_RELEASE.json'
+      - 'app/services/linked_release.py'
+      - 'scripts/*linked_release*'
+      - 'tests/linked_release*'
+      - 'HomeServer.spec'
       - 'app/services/agent_browser_runtime.py'
       - 'app/services/providers.py'
       - 'database/migrations/*_haiku55_defaults.sql'
@@ -139,6 +144,14 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'],'a') as output:output.write('reused=true\n')
           print('Exact merged tree and certified Windows/browser hashes verified')
           PY
+      - name: Check out exact merged source for linked evidence
+        if: steps.verify.outputs.reused == 'true'
+        uses: actions/checkout@v4
+        with:
+          path: linked-source
+      - name: Bind reused linked evidence without rebuilding certified binaries
+        if: steps.verify.outputs.reused == 'true'
+        run: python3 linked-source/scripts/linked_release_evidence_v1.py --source linked-source --distribution certified --commit '${{ github.sha }}'
       - name: Upload verified merged release
         if: steps.verify.outputs.reused == 'true'
         uses: actions/upload-artifact@v4
@@ -159,6 +172,14 @@ jobs:
           python-version: '3.12'
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Linked release identity and producer acceptance
+        run: |
+          python tests/linked_release_v1.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/linked_release_producer_v1.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native linked-release HTTPS transport
+        run: python tests/linked_release_bridge_v1.py
       - name: Owner chat disconnect cancellation
         run: python tests/owner_chat_disconnect_cancellation.py
       - name: Section 15 device command and hardware lifecycle
@@ -639,6 +660,10 @@ jobs:
         run: python tests/backups.py
       - name: Backup owner boundary and path security regression
         run: python tests/backup_security.py
+      - name: Embed exact linked-release build identity
+        run: |
+          python scripts/prepare_linked_release_v1.py --source . --commit '${{ github.sha }}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build executable
         run: pyinstaller HomeServer.spec --clean --noconfirm
       - name: Stage managed Chromium runtime
@@ -850,6 +875,7 @@ jobs:
           }
           $env:HOMESERVER_DATA_DIR = Join-Path $env:RUNNER_TEMP 'homeserver-https-reconnect'
           $env:HOMESERVER_HTTPS_RECONNECT_PORT = '48766'
+          $env:HOMESERVER_LINKED_PACKAGED_REQUIRED = '1'
           $config = Join-Path $env:RUNNER_TEMP 'homeserver-https-reconnect-config.json'
           $marker = Join-Path $env:RUNNER_TEMP 'homeserver-https-reconnect-marker.json'
           $progress = Join-Path $env:RUNNER_TEMP 'homeserver-https-reconnect-progress.txt'
@@ -923,6 +949,9 @@ jobs:
             $result = (Get-Content $marker -Raw) | ConvertFrom-Json
             if ($result.ping_verified -ne $true -or $result.shared_verified -ne $true) {
               throw 'Packaged HTTPS reconnect proof did not validate ping and shared context'
+            }
+            if ($result.linked_initial_verified -ne $true -or $result.linked_restarted_verified -ne $true) {
+              throw 'Packaged source, policy, running-binary digest and native schema identity were not verified before and after restart'
             }
             if ($result.workspace_failures -lt 1) {
               throw 'Packaged reconnect did not exercise concurrent automatic workspace sync failure'
@@ -1171,6 +1200,13 @@ jobs:
             release_notes = 'Independent core updates with verified browser/media reuse and separately versioned runtime packages; R11 conversational document-draft refinement and stable single-review lineage; retains R10 source-cited document creation in Chat, project/folder selection and canonical Knowledge storage; retains R9 ordinary Chat conversational drafts and inline editable reviews; retains R8 Knowledge-backed task/CRM/document actions, exact evidence-bound approvals and canonical sync receipts; retains R7 reviewed source reread and Knowledge refresh; retains R6 conversation project/folder context, multiple source attachments and canonical scoped Knowledge in native answers; retains R5 citations and receipts, R4 capture routing, R3 research and A5C11 diagnostics.'
           }
           $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 'dist/RELEASE.json'
+      - name: Bind linked release evidence to certified binaries
+        shell: pwsh
+        run: |
+          Copy-Item VP3_RELEASE_IDENTITY.json dist/VP3_RELEASE_IDENTITY.json
+          Copy-Item VP3_LINKED_RELEASE.json dist/VP3_LINKED_RELEASE.json
+          python scripts/linked_release_evidence_v1.py --source . --distribution dist --commit '${{ github.sha }}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload Windows distribution
         uses: actions/upload-artifact@v4
         with:
@@ -1180,6 +1216,8 @@ jobs:
             dist/HomeServerSetup.exe
             dist/SHA256SUMS.txt
             dist/RELEASE.json
+            dist/VP3_RELEASE_IDENTITY.json
+            dist/VP3_LINKED_RELEASE.json
             dist/INSTALL_SPACE.json
             dist/HomeServerCoreSetup.exe
             dist/COMPONENTS.json
