@@ -216,6 +216,8 @@ def _redeem_locked(pairing_token: str) -> dict[str, Any]:
     capabilities = capabilities_result.get("payload") if capabilities_result.get("ok") else {}
     if not isinstance(capabilities, dict):
         capabilities = {}
+    from .linked_release import report as linked_release_report
+    capabilities = {**capabilities, "linked_release": linked_release_report()}
     try:
         with httpx.Client(timeout=20.0, follow_redirects=False, trust_env=False) as client:
             response = client.post(endpoint, json={

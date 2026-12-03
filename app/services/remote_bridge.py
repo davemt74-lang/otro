@@ -1795,6 +1795,8 @@ class RemoteBridgeWorker:
                 _set_state(feature_sync_error=None)
 
     def _receive_https_exchange(self, client, endpoint, headers, token, capabilities, pending_results) -> None:
+        from .linked_release import report as linked_release_report
+        capabilities = {**capabilities, "linked_release": linked_release_report()}
         response = client.post(
             endpoint,
             headers=headers,
