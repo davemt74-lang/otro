@@ -10,6 +10,7 @@ import json
 import re
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -73,7 +74,7 @@ def schema_version() -> int | None:
         path = Path(settings.db_path).resolve()
         if not path.is_file():
             return None
-        with sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=1) as connection:
+        with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=1)) as connection:
             row = connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
         return int(row[0]) if row and type(row[0]) is int and 0 < row[0] <= 1_000_000 else None
     except Exception:

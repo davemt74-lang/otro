@@ -30,4 +30,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert 'fixture-secret' not in str(body) and 'fixture-token' not in str(body)
     assert sent[0][1]['headers']['Authorization']=='Bearer fixture-secret'
     assert report['state']=='unverified' and body['capabilities']['linked_release']['runtime_health_verified'] is False
-print('LINKED_RELEASE_BRIDGE_V1=PASS 6 checks')
+    with patch.object(linked_release,'report') as identity_report,patch.object(bridge,'https_session_matches',return_value=True):
+        worker._receive_https_exchange(Client(),'https://cloud.invalid/poll',{'Authorization':'Bearer fixture-secret'},'fixture-token',{},[])
+        identity_report.assert_not_called()
+    assert sent[-1][1]['json']['capabilities']=={}, 'Failed optional feature projection retains its empty capability contract'
+print('LINKED_RELEASE_BRIDGE_V1=PASS 8 checks')
