@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import urlparse
 
@@ -13,6 +15,42 @@ from .inference_cancellation import CancellationToken, InferenceCancelled
 
 class ProviderError(RuntimeError):
     pass
+
+
+_chat_pin: ContextVar[tuple[str, str] | None] = ContextVar("vp3_chat_pin", default=None)
+
+
+def _hosted_tag(name: str, record: dict) -> bool:
+    return (bool(record.get("remote_host") or record.get("remote_model"))
+            or name.lower().endswith((":cloud", "-cloud")))
+
+
+@contextmanager
+def local_chat_model(name: str):
+    """One VP3 reply only. Recheck the installation before sending any context."""
+    from .adaptive_model_inventory_v1 import valid_model_id
+    provider = get_ollama()
+    if not valid_model_id(name) or _hosted_tag(name, {}) or not provider["enabled"]:
+        raise ProviderError("Local Chat model unavailable.")
+    url = normalize_loopback_url(provider["base_url"])
+    if name not in discover_ollama_models(url, for_chat=True)["local_candidates"]:
+        raise ProviderError("Local Chat model is no longer installed.")
+    try:
+        with httpx.Client(timeout=4.0, trust_env=False) as client:
+            response = client.post(f"{url}/api/show", json={"model": name})
+            response.raise_for_status()
+            info = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise ProviderError("Unable to verify local Chat model.") from exc
+    if (not isinstance(info, dict) or _hosted_tag(name, info)
+            or not isinstance(info.get("model_info"), dict) or not info["model_info"]
+            or not isinstance(info.get("capabilities"), list) or "completion" not in info["capabilities"]):
+        raise ProviderError("Choose an installed local text generation model.")
+    token = _chat_pin.set((url, name))
+    try:
+        yield
+    finally:
+        _chat_pin.reset(token)
 
 
 _ALLOWED_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -79,7 +117,7 @@ def save_ollama(base_url: str, model: str, enabled: bool) -> dict:
     return get_ollama()
 
 
-def discover_ollama_models(base_url: str | None = None) -> dict:
+def discover_ollama_models(base_url: str | None = None, *, for_chat: bool = False) -> dict:
     provider = get_ollama()
     url = normalize_loopback_url(base_url or provider["base_url"])
     try:
@@ -91,13 +129,24 @@ def discover_ollama_models(base_url: str | None = None) -> dict:
         raise ProviderError(f"Ollama is not reachable at {url}.") from exc
 
     models: list[str] = []
-    for item in payload.get("models", []) if isinstance(payload, dict) else []:
+    candidates: list[str] = []
+    rows = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise ProviderError("Ollama returned an invalid model list.")
+    for item in rows:
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or item.get("model") or "").strip()
         if name and name not in models:
             models.append(name)
-    return {"reachable": True, "base_url": url, "models": models}
+            capabilities = item.get("capabilities")
+            if (for_chat and not _hosted_tag(name, item)
+                    and (capabilities is None or isinstance(capabilities, list) and "completion" in capabilities)):
+                candidates.append(name)
+    result = {"reachable": True, "base_url": url, "models": models}
+    if for_chat:
+        result["local_candidates"] = candidates
+    return result
 
 
 def get_inference_settings() -> dict:
@@ -290,6 +339,9 @@ def _generate_ollama_step(
     cancellation_token: CancellationToken | None = None,
 ) -> dict[str, Any]:
     url = normalize_loopback_url(provider["base_url"])
+    pin = _chat_pin.get()
+    if pin is not None and pin != (url, model):
+        raise ProviderError("Selected local Chat model changed.")
     request_body: dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -322,6 +374,8 @@ def _generate_ollama_step(
         except Exception:
             pass
     message = payload.get("message") if isinstance(payload, dict) else None
+    if pin is not None and (not isinstance(payload, dict) or payload.get("model") != model or _hosted_tag(model, payload)):
+        raise ProviderError("Unexpected local Chat model response.")
     if not isinstance(message, dict):
         raise ProviderError("Ollama returned an invalid chat response.")
     content = str(message.get("content") or "").strip()

@@ -71,7 +71,14 @@ def collect_inventory() -> dict:
     if provider.get("enabled") is not True:
         return inventory_snapshot(provider)
     try:
-        discovered = providers.discover_ollama_models(provider["base_url"])
+        discovered = providers.discover_ollama_models(provider["base_url"], for_chat=True)
     except providers.ProviderError:
         return inventory_snapshot(provider)
-    return inventory_snapshot(provider, discovered)
+    inventory = inventory_snapshot(provider, discovered)
+    if inventory["discovery_state"] == "reported":
+        # Only this explicit paired inventory read advertises manual selection.
+        candidates = set(discovered.get("local_candidates", []))
+        inventory["chat_selection_v1"] = [
+            row["model"] for row in inventory["models"] if row["model"] in candidates
+        ]
+    return inventory
