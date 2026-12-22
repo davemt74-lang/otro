@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import nullcontext
 from typing import Any
 
 from ..database import db
@@ -73,7 +74,10 @@ def chat(
     tool_permissions: set[str],
     project_knowledge_r6: dict | None = None,
     knowledge_scope_off_r6: bool = False,
+    chat_model_v1: str | None = None,
 ) -> dict[str, Any]:
+    if chat_model_v1 is not None and (source_app_key != "app:vp3" or cloud_allowed is not False):
+        raise brain.BrainError("Model selection requires private VP3 Agent Chat.", 403)
     text = str(message or "").strip()
     if not text:
         raise brain.BrainError("Message is required.")
@@ -132,6 +136,10 @@ def chat(
         if provider_override == "ollama"
         else (str(homeserver_agent.get("model") or "") or provider_model).strip()
     )
+    if chat_model_v1 is not None:
+        if provider_override != "ollama" or canonical.cloud_allowed:
+            raise brain.BrainError("Private Ollama inference is unavailable.", 409)
+        selected_model = chat_model_v1
 
     with db() as connection:
         cursor = connection.execute(
@@ -157,16 +165,19 @@ def chat(
     started = time.perf_counter()
     tool_state: dict[str, Any] = {}
     try:
-        generated, tool_state = brain._generate_with_agent_tools(
-            messages,
-            source_app_key=source,
-            selected_model=selected_model,
-            granted_permissions=canonical.model_tool_permissions,
-            owner=False,
-            state=tool_state,
-            provider_key=provider_override,
-            **({"scoped_knowledge":True} if r6_active or knowledge_scope_off_r6 else {}),
-        )
+        with providers.local_chat_model(selected_model) if chat_model_v1 is not None else nullcontext():
+            generated, tool_state = brain._generate_with_agent_tools(
+                messages,
+                source_app_key=source,
+                selected_model=selected_model,
+                granted_permissions=canonical.model_tool_permissions,
+                owner=False,
+                state=tool_state,
+                provider_key=provider_override,
+                **({"scoped_knowledge":True} if r6_active or knowledge_scope_off_r6 else {}),
+            )
+            if chat_model_v1 is not None and (generated.get("provider") != "ollama" or generated.get("model") != selected_model):
+                raise providers.ProviderError("The selected local model could not be verified.")
     except providers.ProviderError as exc:
         duration_ms = int((time.perf_counter() - started) * 1000)
         with db() as connection:
@@ -310,6 +321,7 @@ def chat(
 
     return {
         "reply": reply,
+        **({"chat_model_v1": selected_model} if chat_model_v1 is not None else {}),
         "knowledge_scope_off_r6":knowledge_scope_off_r6,
         "project_knowledge_r6":r6.public(r6_packet),
         "knowledge_scope_off_r6":knowledge_scope_off_r6,

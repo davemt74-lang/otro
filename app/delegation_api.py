@@ -34,6 +34,7 @@ class DelegationRequest(BaseModel):
     surface_context: dict[str, Any] = Field(default_factory=dict)
     project_knowledge_r6: dict[str, Any] | None = None
     knowledge_scope_off_r6: bool = False
+    chat_model_v1: str | None = Field(default=None, min_length=1, max_length=160, strict=True)
     include_memory: bool | None = None
     include_knowledge: bool | None = None
     include_contacts: bool | None = None
@@ -87,6 +88,8 @@ def _workflow_http_error(exc: Exception) -> HTTPException:
 
 
 def _delegate(payload: DelegationRequest, identity: dict) -> dict:
+    if payload.chat_model_v1 is not None and (identity.get("app_key") != "vp3" or payload.cloud_allowed is not False):
+        raise HTTPException(status_code=403, detail="Model selection requires private VP3 Agent Chat.")
     if payload.delegation is None:
         raise HTTPException(status_code=422, detail="Delegation metadata is required.")
     external_id = str(payload.external_conversation_id or "").strip()
@@ -110,6 +113,7 @@ def _delegate(payload: DelegationRequest, identity: dict) -> dict:
             tool_permissions=permissions,
             project_knowledge_r6=payload.project_knowledge_r6,
             knowledge_scope_off_r6=payload.knowledge_scope_off_r6,
+            **({"chat_model_v1": payload.chat_model_v1} if payload.chat_model_v1 is not None else {}),
         )
     except (agent_routing.AgentRoutingError, brain.BrainError) as exc:
         raise _workflow_http_error(exc) from exc
@@ -160,6 +164,8 @@ def _run_workflow(source: str, task_id: int, *, owner: bool, permissions: set[st
 def compatible_chat(payload: DelegationRequest, identity: dict = Depends(_require_chat)) -> dict:
     if payload.delegation is not None:
         return _delegate(payload, identity)
+    if payload.chat_model_v1 is not None:
+        raise HTTPException(status_code=422, detail="Agent delegation is required for model selection.")
 
     # v0.18-compatible payloads continue through the canonical stateful
     # HomeServer chat implementation. Omitting agent_id still selects primary.

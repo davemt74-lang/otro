@@ -44,7 +44,7 @@ class InventoryTests(unittest.TestCase):
         import app.services
         with patch.dict(sys.modules, {"app.services.providers": fake}), patch.object(app.services, "providers", fake, create=True):
             self.assertTrue(inventory.collect_inventory()["configured_model_reported"])
-            fake.discover_ollama_models.assert_called_once_with(self.provider["base_url"])
+            fake.discover_ollama_models.assert_called_once_with(self.provider["base_url"], for_chat=True)
             fake.discover_ollama_models.side_effect = fake.ProviderError("private error")
             self.assertEqual(inventory.collect_inventory()["discovery_state"], "unreachable")
             fake.discover_ollama_models.reset_mock()
