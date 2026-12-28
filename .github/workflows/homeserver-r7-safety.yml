@@ -13,11 +13,17 @@ on:
       - 'scripts/check_r7_recovery.py'
       - 'scripts/prepare_recovery_python.py'
       - 'tests/restore*.py'
+      - 'tests/packaged_restore_r7.py'
+      - 'HomeServer.spec'
       - '.github/workflows/homeserver-r7-safety.yml'
 permissions:
   contents: read
 jobs:
   rehearsal:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [source, package]
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -30,4 +36,12 @@ jobs:
       - name: Verify and stage private Windows SQLite
         run: python scripts/prepare_recovery_python.py
       - run: python -m pip install -r requirements.txt
-      - run: python scripts/check_r7_recovery.py
+      - name: Run isolated recovery and pairing regressions
+        if: matrix.suite == 'source'
+        run: python scripts/check_r7_recovery.py
+      - name: Assemble a disposable Windows binary
+        if: matrix.suite == 'package'
+        run: python -m PyInstaller --clean --noconfirm HomeServer.spec
+      - name: Verify the packaged inventory, restore, restart and owner access
+        if: matrix.suite == 'package'
+        run: python tests/packaged_restore_r7.py dist/HomeServer.exe

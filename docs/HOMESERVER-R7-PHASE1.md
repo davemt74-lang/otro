@@ -23,3 +23,11 @@ Keep the source archive and an independently verified protected copy on separate
 The local restore folder holds the active decision, per-operation old and staged generations, rollback evidence, the last commit and any outstanding report. Never clear these directories to unblock startup. Before commit, replay only reverses known moves. After commit, the new generation wins and only reporting may be retried. When checks disagree, preserve all files and use restricted recovery. Automatic removal of prior generations is deferred until a verified retention policy exists.
 
 The remaining H1 gates include the installed Windows package, shutdown and boot supervision, real device mapping, Cloud schema and connector compatibility, client status and the optional model package manifest. Check the exact Cloud and music revisions before integration. No Cloud, Stoneward, model, installer deployment or live device action is part of this rehearsal.
+
+## Windows qualification
+
+Use a clean CPython 3.12 x64 build environment. Run `python scripts/prepare_recovery_python.py` on the build machine. It obtains the [official SQLite 3.55.0 Windows x64 binary](https://www.sqlite.org/download.html) and verifies the published archive SHA3-256 and the DLL SHA-256. It replaces only the DLL in a new private interpreter tree. Use that interpreter throughout dependency installation, the source tests and packaging. The branch workflow does this automatically. No executable or credential is sent to a live installation.
+
+The restore guard checks the [SQLite WAL reset corrections](https://www.sqlite.org/wal.html#walreset). A packaged engine outside the verified version ranges blocks replacement. Never count a successful download as proof of the packaged engine. The regular release pipeline must also qualify its selected runtime before any future release.
+
+Build with `python -m PyInstaller --clean --noconfirm HomeServer.spec`. Use `python tests/packaged_restore_r7.py dist/HomeServer.exe` on a disposable runner. The packaged check verifies both the executable digest and the operation ID across two launches. It uses a temporary account and checks port availability before connecting. The branch workflow publishes no installer.
