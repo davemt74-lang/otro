@@ -36,16 +36,20 @@ def check_crash(command: list[str], data: Path, build: str, owner: str) -> None:
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise AssertionError(("supervisor exited", process.returncode, read("supervision.json")))
-            report = read("supervision.json")
-            writer = read("supervised-writer.json")
-            if writer.get("attempt") and writer["attempt"] == report.get("attempt") != previous:
-                try:
-                    health = client.get("/api/v1/health").raise_for_status().json()
-                    assert health["ok"] and not health.get("recovery") and health["build_id"] == build
+            # A polling reader must not hold either Windows receipt open
+            # across MoveFileEx. The worker publishes both before listening
+            # and closes its listener before recording a requested exit.
+            try:
+                health = client.get("/api/v1/health").raise_for_status().json()
+                assert health["ok"] and not health.get("recovery") and health["build_id"] == build
+                writer = read("supervised-writer.json")
+                if writer.get("attempt") and writer["attempt"] != previous:
+                    report = read("supervision.json")
+                    assert writer["attempt"] == report["attempt"] and report["state"] == "starting"
                     client.post("/__owner/session", headers={"X-HomeServer-Owner": owner}).raise_for_status()
                     return writer
-                except httpx.TransportError:
-                    pass
+            except httpx.TransportError:
+                pass
             time.sleep(0.15)
         raise TimeoutError("No verified worker")
 
