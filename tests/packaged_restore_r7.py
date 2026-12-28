@@ -23,8 +23,10 @@ def verify(binary: Path, home: Path) -> None:
                       HOME=str(home), NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
     fixture = ROOT / "tests" / "packaged_restore.py"
     subprocess.run([sys.executable, fixture, "setup"], check=True, cwd=ROOT, timeout=90)
+    from desktop.inventory import OFFLINE_DISK_TIMEOUT_SECONDS
     inventory = home / "report.json"
-    subprocess.run([binary, "--inventory", "--output", inventory], check=True, timeout=90)
+    subprocess.run([binary, "--inventory", "--output", inventory], check=True,
+                   timeout=OFFLINE_DISK_TIMEOUT_SECONDS + 40)
     report = json.loads(inventory.read_text(encoding="utf-8"))
     with binary.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()

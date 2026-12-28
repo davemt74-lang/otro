@@ -24,6 +24,11 @@ from typing import Mapping
 from desktop.storage_qualification import WINDOWS_QUERY, assess_storage, volume_root
 
 
+# Cold Windows providers can take more than 50 seconds even without
+# concurrent work. Normal startup uses details=False and never waits for this.
+OFFLINE_DISK_TIMEOUT_SECONDS = 120
+
+
 class InventoryError(RuntimeError):
     """An ambiguous or unavailable installation may not start or be initialized."""
 
@@ -225,11 +230,10 @@ def _windows_disks() -> dict | None:
                        USERPROFILE=work, TEMP=work, TMP=work,
                        PSModuleAnalysisCachePath=str(Path(work) / "ModuleAnalysisCache"),
                        PSModulePath=str(shell.parent / "Modules"))
-            # Storage modules and Plug and Play discovery can exceed 12s on a
-            # cold Windows profile. This bounded scan is exclusive to --inventory.
+            # This bounded scan is exclusive to the offline evidence report.
             response = subprocess.run(
                 [str(shell), "-NoProfile", "-NonInteractive", "-Command", WINDOWS_QUERY],
-                env=env, cwd=work, capture_output=True, timeout=50, check=True,
+                env=env, cwd=work, capture_output=True, timeout=OFFLINE_DISK_TIMEOUT_SECONDS, check=True,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
             result = json.loads(response.stdout)

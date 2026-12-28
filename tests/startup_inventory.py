@@ -190,7 +190,8 @@ class InventoryTests(unittest.TestCase):
                    HOMESERVER_DATA_DIR=str(self.legacy))
         def invoke(*args):
             return subprocess.run([sys.executable, "-B", "desktop/launcher.py", *args], env=env,
-                                  cwd=ROOT, capture_output=True, timeout=80)
+                                  cwd=ROOT, capture_output=True,
+                                  timeout=inventory.OFFLINE_DISK_TIMEOUT_SECONDS + 30 if "--inventory" in args else 80)
         check = invoke("--inventory", "--output", str(output))
         self.assertEqual(check.returncode, 0, check.stderr)
         self.assertEqual(json.loads(output.read_text())["decision"], "select")

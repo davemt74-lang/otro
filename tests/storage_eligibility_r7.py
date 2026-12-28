@@ -177,6 +177,17 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(report["storage"]["blockers"], ["disk_inventory_unavailable"])
             self.assertEqual(secret.read_text(), "synthetic-secret")
 
+    def test_offline_timeout_never_confirms_storage(self):
+        # An unavailable probe may delay only an explicit report. Never infer
+        # protection or fall back to drive letters when the provider stalls.
+        self.assertLessEqual(inventory.OFFLINE_DISK_TIMEOUT_SECONDS, 120)
+        if os.name == "nt":
+            timeout = inventory.subprocess.TimeoutExpired("inventory", inventory.OFFLINE_DISK_TIMEOUT_SECONDS)
+            with patch.object(inventory.subprocess, "run", side_effect=timeout) as query:
+                self.assertIsNone(inventory._windows_disks())
+                self.assertEqual(query.call_args.kwargs["timeout"], inventory.OFFLINE_DISK_TIMEOUT_SECONDS)
+        self.assertFalse(assess_storage(None, None)["qualified"])
+
     def test_platform_probe(self):
         if os.name == "nt":
             result = inventory._windows_disks()
