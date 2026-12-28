@@ -28,6 +28,7 @@ on:
       - 'app/local_voice_api.py'
       - 'tests/*_r7.py'
       - 'scripts/check_r7_recovery.py'
+      - 'scripts/private_checkpoints_r7.py'
       - 'scripts/prepare_recovery_python.py'
       - 'tests/restore*.py'
       - 'tests/packaged_restore_r7.py'

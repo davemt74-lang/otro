@@ -108,6 +108,17 @@ class Quarantine(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), OPAQUE)
         self.assertEqual(self.reader.opens, 0)
 
+    def test_interrupted_publication_retains_source_and_retry(self):
+        with patch.object(purchases.os, "link", side_effect=OSError("no space")):
+            self.assertRaises(PurchaseError, self.preserve)
+        self.assertEqual(self.source.read_bytes(), OPAQUE)
+        self.assertFalse(list(self.archive.root.glob("*.sealed")))
+        self.assertRaises(PurchaseError, self.archive.open_offline, REF)
+        self.preserve()
+        self.archive.open_offline(REF)
+        self.assertEqual(self.reader.opens, 1)
+        self.assertTrue(all(OPAQUE not in f.read_bytes() for f in self.archive.root.iterdir()))
+
     def test_revocation_and_kit_substitution(self):
         self.preserve()
         self.assertRaises(PurchaseError, self.archive.export_kit, REF, unlock=self.key)
@@ -144,6 +155,7 @@ class Quarantine(unittest.TestCase):
         self.archive.open_offline(REF)
         (self.archive.root / "private-cover.jpg").write_bytes(b"synthetic-private-cover")
         (self.base / "private-title-123.vp3.MP3").write_bytes(b"synthetic")
+        (self.base / "alias.mp3").hardlink_to(self.source)
         (self.base / "private-title-123.vp3.md").write_bytes(b"synthetic")
         self.assertEqual(knowledge_sources._discover_files(self.base, True, []), [])
         self.assertRaises(knowledge.KnowledgeImportError, knowledge.ingest_document,
@@ -190,6 +202,8 @@ class Quarantine(unittest.TestCase):
                 self.assertEqual(response.status_code, 415, response.text)
                 self.assertNotIn("private-title", response.text)
             self.assertEqual(media.scan()["library_count"], 0)
+            with closing(media._connect()) as db:
+                self.assertIsNotNone(db.execute("SELECT 1 FROM media_items WHERE media_id='old'").fetchone())
             (self.base / "creator.mp3").write_bytes(b"unrelated-synthetic-creator")
             self.assertEqual(media.scan()["library_count"], 1)
             self.assertEqual(music.sync()["tracks"], 1)

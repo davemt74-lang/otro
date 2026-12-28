@@ -19,7 +19,7 @@ import secrets
 import shutil
 import stat
 import struct
-from typing import Iterator
+from typing import Callable, Iterator
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -302,7 +302,8 @@ class PrivateHistory:
 
     def capture(self, files: dict[str, bytes], head: str, *, key_version: int, covered_at: int,
                 now: int, source: Path, previous: dict | None = None,
-                expires_at: dict[str, int] | None = None) -> dict:
+                expires_at: dict[str, int] | None = None,
+                prepare_kit: Callable[[bytes], None] | None = None, unlock: bytes | None = None) -> dict:
         """Capture one complete immutable projection. Never infer a checkpoint from wall time."""
         origin = Path(source)
         if self.root.is_relative_to(origin) or origin.is_relative_to(self.root):
@@ -377,6 +378,10 @@ class PrivateHistory:
                 catalog["last_gap"] = {"covered_at": previous_time, "observed_at": now}
             catalog["active"] = {name: expiries.get(name) for name in files}
             catalog["points"].append(receipt)
+            # Keep both old and incoming owner kits until the authenticated
+            # catalog is durable. A crash at either boundary remains recoverable.
+            if prepare_kit is not None:
+                prepare_kit(self._encode_kit(catalog, unlock))
             self._publish(catalog)
             self._last = dict(receipt)
             return receipt
@@ -451,7 +456,10 @@ class PrivateHistory:
 
     def export_kit(self, *, latest: dict, unlock: bytes) -> bytes:
         """Return an encrypted, owner-held kit. Store it and the unlock key separately."""
-        catalog = self._catalog(latest)
+        return self._encode_kit(self._catalog(latest), unlock)
+
+    def _encode_kit(self, catalog: dict, unlock: bytes) -> bytes:
+        latest = catalog["points"][-1]
         versions = {p["key_version"] for p in catalog["points"]}
         if type(unlock) is not bytes or len(unlock) != 32 or unlock in self._keys.values():
             raise HistoryError("Use a distinct random 32-byte owner unlock key.")
