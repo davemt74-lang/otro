@@ -1,6 +1,7 @@
 """Actual SQLite copies, restart boundaries and read-only recovery. All paths are disposable."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -159,7 +160,7 @@ class SaveTests(TestCase):
     def test_corrupt_and_replaced_members(self):
         store=self.store
         store.save(**turn())
-        with sqlite3.connect(mod._database(self.nodes[1])) as db:
+        with closing(sqlite3.connect(mod._database(self.nodes[1]))) as db, db:
             db.execute("UPDATE sealed SET ciphertext=zeroblob(95) WHERE slot='value/op1'")
         self.assertEqual(store.read("msg1","me",now=NOW)[1]["revision"],1)
         self.assertEqual(store.save(**turn(operation="after",prior=1))["status"],"pending")

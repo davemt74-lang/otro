@@ -1,5 +1,6 @@
 """R7 H2.2 privacy, transfer interruption, stale restore, and ordered catalog regression."""
 import base64
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -150,7 +151,7 @@ with tempfile.TemporaryDirectory(prefix='r7-workspace-') as folder:
         denied(lambda: sync._download_assets(None, session, 'contacts', raw, digest(raw)))
     denied(lambda: sync.apply_snapshot(peer, 'contacts', legacy, digest(legacy), expected_revision='c' * 64))
     assert not sync.asset_dir().exists()
-    with db() as c, sqlite3.connect(Path(folder) / 'backup.sqlite') as backup:
+    with db() as c, closing(sqlite3.connect(Path(folder) / 'backup.sqlite')) as backup:
         c.backup(backup)
         for store in (c, backup):
             assert store.execute('SELECT body_json FROM workspace_sync_snapshots').fetchone()[0] == legacy.decode()

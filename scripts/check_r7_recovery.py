@@ -39,12 +39,22 @@ def main() -> int:
     print(f"Python {sys.version.split()[0]}, SQLite {sqlite3.sqlite_version}, {sys.platform}", flush=True)
     # Each probe owns an independent temporary installation. Keep each log
     # with its own exit status and never substitute a final grouped exit code.
+    def record(name, result):
+        output, success = result
+        print(output, end="")
+        if not success:
+            failed.append(name)
+        print("PASS" if success else "FAIL", name, flush=True)
+
+    # Windows Storage and Plug and Play discovery share a cold provider.
+    # Probe it before the other inventory/boot drills start. Retain the
+    # production timeout and the requirement for real provider evidence.
+    probe = "storage_eligibility_r7"
+    record(probe, check(probe))
+    remaining = [name for name in CHECKS if name != probe]
     with ThreadPoolExecutor(max_workers=3) as pool:
-        for name, (output, success) in zip(CHECKS, pool.map(check, CHECKS), strict=True):
-            print(output, end="")
-            if not success:
-                failed.append(name)
-            print("PASS" if success else "FAIL", name, flush=True)
+        for name, result in zip(remaining, pool.map(check, remaining), strict=True):
+            record(name, result)
     print("R7 restore checks", len(CHECKS) - len(failed), "/", len(CHECKS), "failures", failed)
     return int(bool(failed))
 
