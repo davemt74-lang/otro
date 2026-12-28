@@ -17,7 +17,7 @@ import sqlite3
 import stat
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, ExitStack
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
@@ -281,7 +281,7 @@ class PrivateStore:
 
     def save(self, *, operation: str, record: str, kind: str, profile: str, actor: str,
              generation: int, permission: int, prior: int, data: dict, files: dict[str, bytes] | None = None,
-             delete: bool = False, expires_at: int | None = None):
+             delete: bool = False, expires_at: int | None = None, commit_guard=None):
         """Callers retain sources on every outcome except a separately verified import.
 
         Operation keys are never regenerated on timeout. A second attempt must
@@ -309,12 +309,12 @@ class PrivateStore:
             raise Refused("preserve_large_original")
         digest = _digest(raw)
         try:
-            return self._save(req, raw, digest)
+            return self._save(req, raw, digest, commit_guard)
         except (OSError, sqlite3.Error, Unavailable):
             return {"status":"pending", "operation":operation, "retain_source":True,
                     "reason":"storage_or_receipt_unverified"}
 
-    def _save(self, req, raw, digest):
+    def _save(self, req, raw, digest, commit_guard=None):
         op, name = req["operation"], req["record"]
         with _open(self.control, write=True) as db:
             state = self._state(db)
@@ -349,7 +349,8 @@ class PrivateStore:
         _boundary("intent", -1)
         # One outstanding operation per witness. OS transaction lock covers
         # the final authority check, staging, verification and publication.
-        with _open(self.control, write=True) as db:
+        # A private session holds its permission lock through SQLite commit.
+        with ExitStack() as lease, _open(self.control, write=True) as db:
             state = self._state(db)
             self._authorize(state, req)
             if op in state["receipts"]:
@@ -388,6 +389,17 @@ class PrivateStore:
                         raise Unavailable("cursor_mismatch")
             if req["expires_at"] is not None and req["expires_at"] <= int(time.time()):
                 raise Refused("expired")
+            if commit_guard is not None:
+                allowed = lease.enter_context(commit_guard(
+                    (state["vault"], state["generation"], state["permission"])))
+                if allowed is not True:
+                    # Keep the last committed view. This operation cannot be
+                    # reactivated by a new session or leave other work blocked.
+                    state["abandoned"].append(op)
+                    state["intent"] = None
+                    self._put(db, "witness", _json(state), mutable=True)
+                    return {"status":"pending","operation":op,"retain_source":True,
+                            "reason":"authorization_changed"}
             state["sequence"], state["head"] = receipt["sequence"], receipt["head"]
             state["latest"][name] = state["receipts"][op] = receipt
             state["intent"] = None

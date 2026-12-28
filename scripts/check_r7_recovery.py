@@ -20,6 +20,7 @@ CHECKS = (
     "installer_space_budget", "component_packages", "storage_eligibility_r7", "supervision_r7",
     "component_preflight_r7",
     "private_store_r7", "private_owner_r7", "private_history_r7", "private_history_snapshot_r7",
+    "private_incidents_r7", "private_relay_r7", "private_channel_r7", "protection_r7", "protection_worker_r7",
     "private_purchases_r7", "private_checkpoints_r7", "workspace_sync_r7",
 )
 

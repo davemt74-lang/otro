@@ -42,7 +42,8 @@ def main():
             if not store:
                 raise RuntimeError
             if args.action == "watch":
-                job.watch(store, source=settings.data_dir, stop=threading.Event(), report=report)
+                from app.services.protection_r7 import OwnerWatch
+                OwnerWatch(job, store, source=settings.data_dir).watch(stop=threading.Event(), report=report)
             else:
                 report(job.checkpoint(store, source=settings.data_dir, initialize=args.action=="initialize"))
         return 0
