@@ -225,9 +225,11 @@ def _windows_disks() -> dict | None:
                        USERPROFILE=work, TEMP=work, TMP=work,
                        PSModuleAnalysisCachePath=str(Path(work) / "ModuleAnalysisCache"),
                        PSModulePath=str(shell.parent / "Modules"))
+            # Storage modules and Plug and Play discovery can exceed 12s on a
+            # cold Windows profile. This bounded scan is exclusive to --inventory.
             response = subprocess.run(
                 [str(shell), "-NoProfile", "-NonInteractive", "-Command", WINDOWS_QUERY],
-                env=env, cwd=work, capture_output=True, timeout=12, check=True,
+                env=env, cwd=work, capture_output=True, timeout=50, check=True,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
             result = json.loads(response.stdout)

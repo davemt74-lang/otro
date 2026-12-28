@@ -32,6 +32,11 @@ def verify(binary: Path, home: Path) -> None:
     assert report["package_sha256"] == digest and Path(report["data_dir"]) == data
     print("Rehearsal package", digest, "SQLite", report["sqlite"]["version"], flush=True)
 
+    if os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true":
+        disks, devices = report["windows_disks"], report["windows_physical_disks"]
+        assert disks and devices and not report["storage"]["qualified"], "No packaged Windows provider evidence"
+        print(f"Packaged Windows inventory {len(disks)} logical and {len(devices)} physical entries", flush=True)
+
     from app.security import OWNER_CONTROL_TOKEN
 
     decision = None
