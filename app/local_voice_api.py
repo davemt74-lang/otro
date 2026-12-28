@@ -6,6 +6,7 @@ from fastapi import APIRouter, File, HTTPException, Request, UploadFile, Header
 from fastapi.responses import Response, FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .services.private_media_policy import private_media_path
 from .services import agent_voice_profiles, local_apps, local_voice, speaker_diarization, voice_settings
 
 router = APIRouter(prefix="/api/v1/control/voice", tags=["local-voice"])
@@ -259,6 +260,8 @@ def synthesize_agent_voice(agent_id: int, payload: SpeechRequest) -> Response:
 @router.post("/transcribe")
 async def transcribe_local_voice(request: Request, file: UploadFile = File(...)) -> dict:
     try:
+        if private_media_path(file.filename):
+            raise HTTPException(415, detail="Private packages are not transcription inputs.")
         content = await file.read(local_voice.MAX_AUDIO_BYTES + 1)
         if len(content) > local_voice.MAX_AUDIO_BYTES:
             raise local_voice.LocalVoiceError("Recorded audio exceeds the local voice size limit.", 413)
@@ -272,6 +275,8 @@ async def transcribe_local_voice(request: Request, file: UploadFile = File(...))
 @router.post("/transcribe-diarized")
 async def transcribe_diarized_voice(request: Request, file: UploadFile = File(...)) -> dict:
     try:
+        if private_media_path(file.filename):
+            raise HTTPException(415, detail="Private packages are not transcription inputs.")
         content=await file.read(local_voice.MAX_AUDIO_BYTES+1)
         if len(content)>local_voice.MAX_AUDIO_BYTES:
             raise speaker_diarization.SpeakerDiarizationError("Recorded audio exceeds the local voice size limit.",413)

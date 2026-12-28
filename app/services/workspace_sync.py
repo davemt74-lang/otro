@@ -18,6 +18,9 @@ from urllib.parse import urljoin, urlsplit
 from typing import Any
 
 import httpx
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from .workspace_sync_fields_r7 import CLOUD_FIELDS, HOME_FIELDS, KNOWLEDGE_KINDS, NESTED_FIELDS
 
 from ..config import settings as app_settings
 from ..database import db
@@ -25,6 +28,7 @@ from .https_bridge_session import SESSION_LOCK, load_https_session
 from .remote_identity import load_or_create_remote_identity
 
 CONTRACT = 'vp3.workspace-sync.v1'
+PUSH_FORMAT = 'vp3.workspace-sealed.v2'
 CHUNK_BYTES = 65536
 ASSET_CHUNK_BYTES = 1048576
 MAX_BYTES = 64 * 1024 * 1024
@@ -118,16 +122,130 @@ def _authority_hash() -> str:
     return hashlib.sha256(json.dumps(_authority(),sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
 
+def _public_predicate(connection, table: str) -> str:
+    columns={row['name'] for row in connection.execute(f'PRAGMA table_info({table})')}
+    filters=[f'COALESCE({key},0)=0' for key in ('is_private','local_only','home_only','transient_context') if key in columns]
+    filters.extend(f'{key}=1' for key in ('cloud_share','cloud_allowed') if key in columns)
+    if 'storage_destination' in columns:
+        filters.append("storage_destination='cloud'")
+    return ' AND '.join(filters) or '1=1'
+
+
+def _project_home(dataset: str, table: str, data: dict) -> dict:
+    result={}
+    for key in HOME_FIELDS[dataset][table]:
+        if key not in data:
+            continue
+        value=data[key]
+        if key=='action_json':
+            # The existing feed projection needs a bounded public activity digest.
+            if data.get('source_key')!='vp3.feed' or not isinstance(value,str):
+                continue
+            try:
+                action=json.loads(value)
+            except ValueError:
+                continue
+            if not isinstance(action,dict) or action.get('app_key')!='vp3.feed' or not re.fullmatch('[a-f0-9]{64}',str(action.get('receipt'))):
+                continue
+            value=json.dumps({k:action[k] for k in NESTED_FIELDS[key] if k in action and isinstance(action[k],(str,bool))},ensure_ascii=False,separators=(',',':'))
+        elif key in NESTED_FIELDS:
+            if not isinstance(value,list):
+                continue
+            value=[{k:row[k] for k in NESTED_FIELDS[key] if k in row and isinstance(row[k],(str,int,float,bool,type(None)))}
+                   for row in value if isinstance(row,dict)]
+        elif not isinstance(value,(str,int,float,bool,type(None))):
+            continue
+        result[key]=value
+    return result
+
+
+def _shared_transcripts(connection):
+    # Text and timing only. Never load speaker labels, correction history, evidence or biometrics.
+    predicate=_public_predicate(connection,'local_transcription_sessions')
+    rows=connection.execute("SELECT id,title,status,started_at,ended_at,segment_count FROM local_transcription_sessions "
+                            f"WHERE cloud_share=1 AND status='completed' AND {predicate} ORDER BY id")
+    for row in rows:
+        segments=connection.execute('SELECT s.id,s.text,s.started_ms,a.ended_ms,s.created_at FROM local_transcription_segments s '
+                                    'LEFT JOIN local_transcription_segment_attribution a ON a.segment_id=s.id '
+                                    'WHERE s.session_id=? ORDER BY s.rowid',(row['id'],))
+        yield {**row,'cloud_shared':True,'segments':[dict(segment) for segment in segments]}
+
+
+def _home_records(connection,dataset,authority):
+    if dataset not in HOME_FIELDS:
+        return
+    if dataset=='transcriptions':
+        for payload in _shared_transcripts(connection):
+            yield 'local_transcription_sessions',payload['id'],payload
+        return
+    if dataset in ('chats','meetings'):
+        shared="source_app_key='owner' AND NOT EXISTS(SELECT 1 FROM conversation_context_settings c WHERE c.conversation_id=conversations.id AND c.cloud_allowed<>1)"
+        shared+=' AND '+_public_predicate(connection,'conversations')
+        owners=f"SELECT id FROM conversations WHERE {shared}"
+        if dataset=='meetings':
+            # json_extract projects only the approved fields. A private conversation also hides its derived card.
+            def card_column(name):
+                allowed="('array')" if name in NESTED_FIELDS else "('text','integer','real')"
+                return (f"CASE WHEN json_type(metadata_json,'$.{name}') IN {allowed} "
+                        f"THEN json_extract(metadata_json,'$.{name}') END AS {name}")
+            fields=','.join(card_column(k) for k in HOME_FIELDS['meetings']['meeting_cards'] if k!='created_at')
+            predicate=_public_predicate(connection,'conversation_messages')
+            query=(f"SELECT id,created_at,{fields} FROM conversation_messages WHERE source_app_key='owner' "
+                   f"AND conversation_id IN ({owners}) AND model='vp3-meeting-intelligence' AND json_valid(metadata_json) AND {predicate}")
+            for row in connection.execute(query):
+                card=dict(row)
+                if card.get('card_type')!='meeting':
+                    continue
+                for key in NESTED_FIELDS.keys() & card.keys():
+                    if isinstance(card[key],str):
+                        try:
+                            card[key]=json.loads(card[key])
+                        except ValueError:
+                            card.pop(key)
+                yield 'meeting_cards',row['id'],card
+            return
+        owners+= " AND NOT EXISTS (SELECT 1 FROM conversation_messages m WHERE m.conversation_id=conversations.id AND m.model='vp3-meeting-intelligence')"
+    from . import knowledge_collection_policy
+    allowed_items=set()
+    allowed_collections=set()
+    for table,fields in HOME_FIELDS[dataset].items():
+        # The pre-existing project acknowledgments are computed below, never discovered as SQL sources.
+        if table in ('browser_capture_receipts_r5','knowledge_action_receipts_r8','knowledge_refresh_receipts_r7'):
+            continue
+        columns={row['name'] for row in connection.execute(f'PRAGMA table_info({table})')}
+        if not columns:
+            continue
+        selected=','.join(
+            "CASE WHEN source_key='vp3.feed' THEN action_json END AS action_json" if name=='action_json' else name
+            for name in fields if name in columns)
+        predicate=_public_predicate(connection,table)
+        if table=='conversations':
+            predicate+=f' AND id IN ({owners})'
+        if table=='conversation_messages':
+            predicate+=f" AND conversation_id IN ({owners}) AND source_app_key='owner' AND role IN ('user','assistant')"
+        if table=='knowledge_items':
+            predicate+=f' AND kind IN {KNOWLEDGE_KINDS}'
+            # Authorize by identifier before selecting any title or document content.
+            candidates=[dict(row) for row in connection.execute(f'SELECT id,kind FROM knowledge_items WHERE {predicate}')]
+            allowed_items={item['id'] for item in knowledge_collection_policy.filter_items_for_app(authority['app_id'],candidates)}
+            if not allowed_items:
+                continue
+            predicate+=' AND id IN ('+','.join(str(int(i)) for i in allowed_items)+')'
+        if table=='knowledge_collections':
+            keys=knowledge_collection_policy.allowed_collection_keys(authority['app_id'])
+            allowed_collections={row['id'] for row in connection.execute(f'SELECT id,collection_key FROM knowledge_collections WHERE {predicate}')
+                                 if keys is None or row['collection_key'] in keys}
+            if not allowed_collections:
+                continue
+            predicate+=' AND id IN ('+','.join(str(int(i)) for i in allowed_collections)+')'
+        for row in connection.execute(f'SELECT {selected} FROM {table} WHERE {predicate}'):
+            if table=='knowledge_collection_items' and (row['knowledge_item_id'] not in allowed_items or row['collection_id'] not in allowed_collections):
+                continue
+            data=dict(row)
+            yield table,data.get('id'),data
+
+
 def local_snapshot(dataset: str) -> dict:
-    selectors = {
-        'contacts':[('contacts','1=1')],
-        'knowledge':[('knowledge_items','1=1'),('knowledge_collections','1=1'),('knowledge_collection_items','1=1')],
-        'calendar':[('local_calendar_events','1=1'),('tasks','1=1')],
-        'schedules':[('automation_routines','1=1'),('automation_rules','1=1')],
-        'agents':[('agents','1=1')],
-        'chats':[('conversations',"source_app_key='owner'"),('conversation_messages',"conversation_id IN (SELECT id FROM conversations WHERE source_app_key='owner')")],
-        'notifications':[('notifications','1=1')],
-    }
     authority=_authority()
     fingerprint=hashlib.sha256(json.dumps(authority,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     required={'contacts':{'contacts.read'},'knowledge':{'knowledge.search'},'transcriptions':{'knowledge.search'},'calendar':{'events.read','tasks.read'},'schedules':{'awareness.read'},'meetings':{'knowledge.search'},'agents':{'memory.read'},'chats':{'agent.chat'},'notifications':{'notifications.read'}}
@@ -136,51 +254,22 @@ def local_snapshot(dataset: str) -> dict:
         from . import app_scopes
         allowed=allowed and app_scopes.knowledge_kind_allowed(authority['scope'],'transcript' if dataset=='transcriptions' else 'meeting')
     records=[]
-    with db() as connection:
-        connection.execute('BEGIN')
-        if not allowed:
-            pass
-        elif dataset=='transcriptions':
-            # Existing per-document privacy remains authoritative. Active capture is never shared.
-            from . import local_transcription_sessions
-            rows=connection.execute("SELECT id FROM local_transcription_sessions WHERE cloud_share=1 AND status='completed' ORDER BY id").fetchall()
-            for row in rows:
-                payload=local_transcription_sessions.get(row['id'],paired=True)['session']
-                records.append({'table':'local_transcription_sessions','source_id':str(row['id']),'data':_safe(payload)})
-        elif dataset=='meetings':
-            # Owner-created meeting cards already contain bounded, inspectable text summaries.
-            rows=connection.execute("SELECT id,metadata_json,created_at FROM conversation_messages WHERE source_app_key='owner' AND model='vp3-meeting-intelligence' ORDER BY id").fetchall()
-            for row in rows:
-                card=json.loads(row['metadata_json'] or '{}')
-                records.append({'table':'meeting_cards','source_id':str(row['id']),'data':_safe({**card,'created_at':row['created_at']})})
-        else:
-            for table,predicate in selectors.get(dataset,[]):
-                if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
-                    continue
-                for row in connection.execute(f'SELECT * FROM {table} WHERE {predicate}').fetchall():
-                    if dataset=='knowledge' and table=='knowledge_items':
-                        from . import knowledge_collection_policy
-                        if not knowledge_collection_policy.filter_items_for_app(authority['app_id'],[dict(row)]):
-                            continue
-                    if dataset=='knowledge' and table in ('knowledge_collections','knowledge_collection_items'):
-                        # Folder associations are projected from the same allowed item set.
-                        from . import knowledge_collection_policy
-                        keys=knowledge_collection_policy.allowed_collection_keys(authority['app_id'])
-                        if table=='knowledge_collections' and keys is not None and row['collection_key'] not in keys:continue
-                        if table=='knowledge_collection_items':
-                            item=connection.execute('SELECT id,kind FROM knowledge_items WHERE id=?',(row['knowledge_item_id'],)).fetchone()
-                            collection=connection.execute('SELECT collection_key FROM knowledge_collections WHERE id=?',(row['collection_id'],)).fetchone()
-                            if item is None or not knowledge_collection_policy.filter_items_for_app(authority['app_id'],[dict(item)]):continue
-                            if keys is not None and (collection is None or collection['collection_key'] not in keys):continue
-                    data=_safe(dict(row))
-                    records.append({'table':table,'source_id':str(data.get('id',hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest())),'data':data})
-    if allowed and dataset=='chats':
-        from . import project_knowledge_r5
-        records.extend(project_knowledge_r5.receipts())
-        from . import project_knowledge_r7
-        records.extend(project_knowledge_r7.receipts())
-        from . import knowledge_actions_r8
-        records.extend(knowledge_actions_r8.receipts())
+    if allowed and settings()['enabled']:
+        with db() as connection:
+            connection.execute('BEGIN')
+            for table,source_id,row in _home_records(connection,dataset,authority):
+                data=_project_home(dataset,table,row)
+                if source_id is None:
+                    source_id=hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
+                records.append({'table':table,'source_id':str(source_id),'data':data})
+        if dataset=='chats':
+            from . import project_knowledge_r5,project_knowledge_r7,knowledge_actions_r8
+            for source,table in ((project_knowledge_r5,'browser_capture_receipts_r5'),
+                                 (project_knowledge_r7,'knowledge_refresh_receipts_r7'),
+                                 (knowledge_actions_r8,'knowledge_action_receipts_r8')):
+                for receipt in source.receipts():
+                    data=_project_home(dataset,table,receipt['data'])
+                    records.append({'table':table,'source_id':receipt['source_id'],'data':data})
     records.sort(key=lambda row:(row['table'],row['source_id']))
     body=json.dumps({'contract':CONTRACT,'source':'homeserver','dataset':dataset,'records':records},ensure_ascii=False,sort_keys=True,separators=(',',':')).encode('utf-8')
     if len(body)>MAX_BYTES:
@@ -188,31 +277,96 @@ def local_snapshot(dataset: str) -> dict:
     return {'body':body,'revision':hashlib.sha256(body).hexdigest(),'record_count':len(records),'byte_count':len(body),'authority_fingerprint':fingerprint}
 
 
+def _unique_object(pairs):
+    result={}
+    for key,value in pairs:
+        if key in result:
+            raise WorkspaceSyncError('Duplicate workspace property.')
+        result[key]=value
+    return result
+
+
+def _check_json_field(table, key, value):
+    if value is None:
+        return
+    try:
+        nested=json.loads(value,object_pairs_hook=_unique_object)
+    except (TypeError,ValueError) as exc:
+        raise WorkspaceSyncError('Invalid workspace property.') from exc
+    if key=='tags_json' and isinstance(nested,list) and len(nested)<=20 and all(isinstance(tag,str) and len(tag)<=40 for tag in nested):
+        return
+    if key=='metadata_json' and isinstance(nested,dict):
+        if table=='agent_memory_items' and nested in ({},{'source_kind':'knowledge_action_r8'}):
+            return
+        options=nested.get('options',{})
+        if table=='agent_commerce_products_v800' and nested.keys()<={'sku','options'} and isinstance(nested.get('sku',''),str) and isinstance(options,dict) and options.keys()<={'color'} and isinstance(options.get('color',''),str):
+            return
+    raise WorkspaceSyncError('Unapproved workspace metadata.')
+
+
 def _validate_snapshot(raw: bytes, dataset: str, revision: str) -> dict:
-    if len(raw)>MAX_BYTES or hashlib.sha256(raw).hexdigest()!=revision:
+    if dataset not in CLOUD_FIELDS or len(raw)>MAX_BYTES or hashlib.sha256(raw).hexdigest()!=revision:
         raise WorkspaceSyncError('Workspace checksum mismatch; previous copy preserved.')
     try:
-        data=json.loads(raw)
+        data=json.loads(raw,object_pairs_hook=_unique_object)
     except (ValueError,UnicodeDecodeError) as exc:
         raise WorkspaceSyncError('Invalid workspace document.') from exc
-    if not isinstance(data,dict) or data.get('contract')!=CONTRACT or data.get('source')!='cloud' or data.get('dataset')!=dataset or not isinstance(data.get('records'),list):
+    envelope={'contract','source','dataset','projection_version','records','available_tables','unavailable_tables','files'}
+    if (not isinstance(data,dict) or data.keys()-envelope or data.get('contract')!=CONTRACT or data.get('source')!='cloud'
+            or data.get('dataset')!=dataset or not isinstance(data.get('records'),list) or data.get('projection_version',1) not in (1,2)):
         raise WorkspaceSyncError('Invalid workspace snapshot.')
-    seen=set()
+    tables=CLOUD_FIELDS[dataset]
+    for field in ('available_tables','unavailable_tables'):
+        if not isinstance(data.get(field,[]),list) or any(not isinstance(t,str) or t not in tables for t in data.get(field,[])):
+            raise WorkspaceSyncError('Unapproved workspace source.')
+    seen={}
     for row in data['records']:
-        if not isinstance(row,dict) or not isinstance(row.get('table'),str) or not isinstance(row.get('source_id'),str) or not isinstance(row.get('data'),dict):
-            raise WorkspaceSyncError('Invalid workspace record.')
-        key=(row['table'],row['source_id'])
+        if (not isinstance(row,dict) or row.keys()-{'table','source_id','data','record_revision'} or not isinstance(row.get('table'),str)
+                or row['table'] not in tables or not isinstance(row.get('source_id'),str) or not re.fullmatch(r'[a-zA-Z0-9._:-]{1,190}',row['source_id'])
+                or not isinstance(row.get('data'),dict) or row['data'].keys()-set(tables[row['table']])
+                or ('record_revision' in row and not re.fullmatch('[0-9a-f]{64}',str(row['record_revision'])))):
+            raise WorkspaceSyncError('Unapproved workspace record.')
+        key=row['table']+':'+row['source_id']
         if key in seen:
             raise WorkspaceSyncError('Duplicate workspace record.')
-        seen.add(key)
+        seen[key]=row
+        for name,value in row['data'].items():
+            if isinstance(value,(list,dict)) or (name.endswith('_path') and re.search(r'\.vp3(?:$|[?#])',str(value),re.I)):
+                raise WorkspaceSyncError('Invalid workspace field.')
+            if name.endswith('_json'):
+                _check_json_field(row['table'],name,value)
+        if row['table']=='knowledge_items' and str(row['data'].get('file_type','')).lower() in ('coding_canvas','private_transcript','face','grant','receipt','vp3'):
+            raise WorkspaceSyncError('Unsupported knowledge source.')
+    if not isinstance(data.get('files',[]),list):
+        raise WorkspaceSyncError('Invalid attachment manifest.')
+    for asset in data.get('files',[]):
+        fields={'asset_id','record_key','field','name','path','sha256','size_bytes','modified_at'}
+        if (not isinstance(asset,dict) or asset.keys()-fields or any(isinstance(v,(list,dict)) for v in asset.values())
+                or asset.get('record_key') not in seen or not isinstance(asset.get('name'),str)
+                or re.search(r'\.vp3(?:$|[?#])',asset['name'],re.I) or not isinstance(asset.get('field'),str)
+                or not re.fullmatch('[0-9a-f]{64}',str(asset.get('asset_id'))) or not re.fullmatch('[0-9a-f]{64}',str(asset.get('sha256')))
+                or type(asset.get('size_bytes')) is not int or not 0<=asset['size_bytes']<=4*1024**3):
+            raise WorkspaceSyncError('Invalid workspace file.')
+        row=seen[asset['record_key']]
+        field=asset['field']
+        if (field not in tables[row['table']] or not field.endswith('_path')
+                or ('path' in asset and asset['path']!=row['data'].get(field))
+                or (data.get('projection_version')==2 and (not row['data'].get(field)
+                    or asset['asset_id']!=hashlib.sha256((asset['record_key']+':'+field).encode()).hexdigest()))):
+            raise WorkspaceSyncError('Unapproved workspace attachment.')
     return data
 
 
-def apply_snapshot(peer_id: str, dataset: str, raw: bytes, revision: str) -> None:
+def apply_snapshot(peer_id: str, dataset: str, raw: bytes, revision: str, *, expected_revision: str | None=None) -> None:
     if dataset not in DATASETS:
         raise WorkspaceSyncError('Unknown workspace dataset.')
     data=_validate_snapshot(raw,dataset,revision)
     with db() as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        if expected_revision is not None:
+            before=connection.execute('SELECT revision FROM workspace_sync_snapshots WHERE peer_id=? AND dataset=?',(peer_id,dataset)).fetchone()
+            if (before['revision'] if before else '')!=expected_revision:
+                raise WorkspaceSyncError('Workspace replica changed during download.',409)
         connection.execute('INSERT INTO workspace_sync_snapshots(peer_id,dataset,revision,body_json,record_count,synced_at) VALUES(?,?,?,?,?,?) '
                            'ON CONFLICT(peer_id,dataset) DO UPDATE SET revision=excluded.revision,body_json=excluded.body_json,record_count=excluded.record_count,synced_at=excluded.synced_at',
                            (peer_id,dataset,revision,raw.decode('utf-8'),len(data['records']),now()))
@@ -274,9 +428,9 @@ def asset(sha256: str) -> tuple[Path,str]:
     if not session or not authority['active'] or not authority['scope'].get('cloud_allowed',False) or state['session_hash']!=hashlib.sha256(session['session_token'].encode()).hexdigest():
         raise WorkspaceSyncError('Attachment unavailable for the current pairing.')
     with db() as connection:
-        rows=connection.execute('SELECT body_json FROM workspace_sync_snapshots WHERE peer_id=?',(state['peer_id'],)).fetchall()
+        rows=connection.execute('SELECT body_json,revision,dataset FROM workspace_sync_snapshots WHERE peer_id=?',(state['peer_id'],)).fetchall()
     for row in rows:
-        for item in json.loads(row['body_json']).get('files',[]):
+        for item in _validate_snapshot(row['body_json'].encode(),row['dataset'],row['revision']).get('files',[]):
             if item.get('sha256')==sha256:
                 path=asset_dir()/sha256
                 if path.is_file():
@@ -287,9 +441,9 @@ def asset(sha256: str) -> tuple[Path,str]:
 def _prune_assets(peer: str) -> None:
     referenced=set()
     with db() as connection:
-        rows=connection.execute('SELECT body_json FROM workspace_sync_snapshots WHERE peer_id=?',(peer,)).fetchall()
+        rows=connection.execute('SELECT body_json,revision,dataset FROM workspace_sync_snapshots WHERE peer_id=?',(peer,)).fetchall()
     for row in rows:
-        referenced.update(asset['sha256'] for asset in json.loads(row['body_json']).get('files',[]))
+        referenced.update(asset['sha256'] for asset in _validate_snapshot(row['body_json'].encode(),row['dataset'],row['revision']).get('files',[]))
     directory=asset_dir()
     if directory.is_dir():
         for path in directory.iterdir():
@@ -325,6 +479,63 @@ def _request(client: httpx.Client, session: dict, body: dict) -> dict:
     return data
 
 
+def _pending_peer(peer):
+    # Existing transport ledger, separate from confirmed deliveries. Real peer
+    # IDs always start with the endpoint URL scheme. Keep the schema restorable.
+    return 'pending-v2|'+peer
+
+
+def _push(client, session, dataset, snapshot, catalog, peer):
+    expected=next((row['revision'] for row in catalog.get('homeserver',[]) if isinstance(row,dict) and row.get('dataset')==dataset),'')
+    if expected==snapshot['revision']:
+        return
+    if not isinstance(expected,str) or (expected and not re.fullmatch('[a-f0-9]{64}',expected)):
+        raise WorkspaceSyncError('Invalid Cloud revision.')
+    with db() as connection:
+        known={row['revision'] for row in connection.execute(
+            'SELECT revision FROM workspace_sync_delivery WHERE peer_id IN (?,?) AND dataset=?',
+            (peer,_pending_peer(peer),dataset))}
+    if expected and expected not in known and (known or catalog.get('push_format')):
+        raise WorkspaceSyncError('Cloud replica changed independently. Previous copies preserved.',409)
+    payload=snapshot['body']
+    manifest={'action':'push','dataset':dataset,'revision':snapshot['revision'],'total_bytes':len(payload),'expected_revision':expected}
+    seal=None
+    if catalog.get('push_format')==PUSH_FORMAT:
+        manifest['push_format']=PUSH_FORMAT
+        key=os.urandom(32)
+        nonce=os.urandom(12)
+        aad='|'.join((PUSH_FORMAT,catalog['account_id'],dataset,expected,snapshot['revision'],str(len(payload)))).encode()
+        encrypted=AESGCM(key).encrypt(nonce,payload,aad)
+        payload=encrypted[:-16]
+        seal=base64.b64encode(key+nonce+encrypted[-16:]).decode('ascii')
+    elif catalog.get('push_format') or len(payload)>CHUNK_BYTES:
+        raise WorkspaceSyncError('Update Cloud for protected multipart workspace sync. Previous copy preserved.',409)
+    for offset in range(0,len(payload),CHUNK_BYTES):
+        if snapshot['authority_fingerprint']!=_authority_hash():
+            raise WorkspaceSyncError('Workspace permissions changed; restarting synchronization.')
+        packet={**manifest,'offset':offset,'chunk':base64.b64encode(payload[offset:offset+CHUNK_BYTES]).decode('ascii')}
+        if offset+CHUNK_BYTES>=len(payload):
+            # Recheck the exact shared set after any interruption or sharing change,
+            # including a revoked transcript or a changed conversation setting.
+            if local_snapshot(dataset)['revision']!=snapshot['revision']:
+                raise WorkspaceSyncError('Workspace content changed during upload. Retrying.')
+            if seal:
+                packet['seal']=seal
+            # If Cloud commits but the network loses its reply, the next catalog
+            # can prove it acknowledged our upload even if local content changed.
+            with SESSION_LOCK:
+                if not _binding_active(session):
+                    raise WorkspaceSyncError('Workspace connection changed before delivery.')
+                with db() as connection:
+                    connection.execute('INSERT OR REPLACE INTO workspace_sync_delivery(peer_id,dataset,revision,synced_at) VALUES(?,?,?,?)',
+                                       (_pending_peer(peer),dataset,snapshot['revision'],now()))
+        result=_request(client,session,packet)
+        if result.get('revision')!=snapshot['revision']:
+            raise WorkspaceSyncError('Workspace receipt identity mismatch.')
+    if result.get('committed') is not True:
+        raise WorkspaceSyncError('Cloud has not acknowledged the complete workspace dataset.')
+
+
 def sync_once(client: httpx.Client | None = None) -> dict:
     if not _RUN_LOCK.acquire(blocking=False):
         return {'busy':True}
@@ -354,7 +565,6 @@ def sync_once(client: httpx.Client | None = None) -> dict:
                     connection.execute('DELETE FROM workspace_sync_delivery')
                     connection.execute('UPDATE workspace_sync_settings SET peer_id=?,last_success_at=NULL WHERE id=1',(peer,))
                 connection.execute('UPDATE workspace_sync_settings SET session_hash=? WHERE id=1',(hashlib.sha256(session['session_token'].encode()).hexdigest(),))
-        remote_deliveries={row['dataset']:row['revision'] for row in catalog.get('homeserver',[]) if isinstance(row,dict) and row.get('dataset') in DATASETS}
         from . import workspace_actions
         workspace_actions.deliver(client,session)
         from . import participant_memory_sync
@@ -386,7 +596,7 @@ def sync_once(client: httpx.Client | None = None) -> dict:
                 with SESSION_LOCK:
                     if not _binding_active(session):
                         raise WorkspaceSyncError('Pairing changed before dataset commit.')
-                    apply_snapshot(peer,dataset,bytes(raw),revision)
+                    apply_snapshot(peer,dataset,bytes(raw),revision,expected_revision=before['revision'] if before else '')
             else:
                 _download_assets(client,session,dataset,before['body_json'].encode('utf-8'),revision)
                 with SESSION_LOCK:
@@ -397,23 +607,12 @@ def sync_once(client: httpx.Client | None = None) -> dict:
             workspace_actions.reconcile(peer,dataset,json.loads(bytes(raw).decode('utf-8') if before is None or before['revision']!=revision else before['body_json']))
             if dataset in OUTBOUND:
                 snapshot=local_snapshot(dataset)
-                if remote_deliveries.get(dataset)!=snapshot['revision']:
-                    result={}
-                    for offset in range(0,snapshot['byte_count'],CHUNK_BYTES):
-                        # The Cloud revalidates account authority at commit. No network
-                        # request holds the local session lock or blocks a heartbeat.
-                        if snapshot['authority_fingerprint']!=_authority_hash():
-                            raise WorkspaceSyncError('Workspace permissions changed; restarting synchronization.')
-                        result=_request(client,session,{'action':'push','dataset':dataset,'revision':snapshot['revision'],
-                              'offset':offset,'total_bytes':snapshot['byte_count'],'chunk':base64.b64encode(snapshot['body'][offset:offset+CHUNK_BYTES]).decode('ascii')})
-                        if result.get('revision')!=snapshot['revision']:
-                            raise WorkspaceSyncError('Workspace receipt identity mismatch.')
-                    if result.get('committed') is not True:
-                        raise WorkspaceSyncError('Cloud has not acknowledged the complete workspace dataset.')
+                _push(client,session,dataset,snapshot,catalog,peer)
                 with SESSION_LOCK:
                     if not _binding_active(session):
                         raise WorkspaceSyncError('Workspace pairing changed before receipt.')
                     with db() as connection:
+                        connection.execute('DELETE FROM workspace_sync_delivery WHERE peer_id=? AND dataset=?',(_pending_peer(peer),dataset))
                         connection.execute('INSERT INTO workspace_sync_delivery(peer_id,dataset,revision,synced_at) VALUES(?,?,?,?) '
                           'ON CONFLICT(peer_id,dataset) DO UPDATE SET revision=excluded.revision,synced_at=excluded.synced_at',(peer,dataset,snapshot['revision'],now()))
         _prune_assets(peer)
@@ -447,8 +646,8 @@ def records(dataset: str, query: str='', offset: int=0, limit: int=50, *, detail
     if not session or not authority['active'] or not authority['scope'].get('cloud_allowed',False) or state['session_hash']!=hashlib.sha256(session['session_token'].encode()).hexdigest():
         return {'items':[],'count':0,'dataset':dataset,'source':'cloud','offline':True,'state':'not_paired'}
     with db() as connection:
-        row=connection.execute('SELECT body_json,synced_at FROM workspace_sync_snapshots WHERE peer_id=? AND dataset=?',(state['peer_id'],dataset)).fetchone()
-    payload=json.loads(row['body_json']) if row else {}
+        row=connection.execute('SELECT body_json,revision,synced_at FROM workspace_sync_snapshots WHERE peer_id=? AND dataset=?',(state['peer_id'],dataset)).fetchone()
+    payload=_validate_snapshot(row['body_json'].encode(),dataset,row['revision']) if row else {}
     items=payload.get('records',[])
     files=payload.get('files',[])
     if detail_key:

@@ -67,6 +67,8 @@ def verify(binary: Path, home: Path) -> None:
                         decision = restored["operation_id"]
                     assert decision == restored["operation_id"]
                     print(f"Launch {launch} verified restore in {time.monotonic() - start:.2f}s", flush=True)
+                    from private_owner_r7 import packaged
+                    packaged(client,launch)
                     client.post("/api/v1/control/system/shutdown").raise_for_status()
                     assert server.wait(timeout=60) == 0
             finally:

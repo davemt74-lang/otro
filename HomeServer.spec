@@ -7,6 +7,8 @@ sounddevice_datas, sounddevice_binaries, sounddevice_hiddenimports = collect_all
 cv2_datas, cv2_binaries, cv2_hiddenimports = collect_all('cv2')
 playwright_datas, playwright_binaries, playwright_hiddenimports = collect_all('playwright')
 hiddenimports = collect_submodules('uvicorn') + collect_submodules('serial') + collect_submodules('tzdata') + sounddevice_hiddenimports + livekit_hiddenimports + cv2_hiddenimports + playwright_hiddenimports + [
+    'app.services.private_history_snapshot',
+    'app.services.private_purchases',
     'app.services.meeting_intelligence',
     'app.services.meeting_intelligence_remote',
 ]

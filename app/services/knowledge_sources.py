@@ -13,6 +13,7 @@ from typing import Any
 
 from ..config import settings
 from ..database import db
+from .private_media_policy import private_media_path
 from .knowledge import KnowledgeImportError, SUPPORTED_EXTENSIONS, _replace_chunks, extract_text
 
 
@@ -289,7 +290,7 @@ def _discover_files(root: Path, recursive: bool, patterns: list[str]) -> list[tu
             for name in dir_names:
                 candidate = current / name
                 rel = candidate.relative_to(root).as_posix()
-                if candidate.is_symlink() or _matches_exclude(rel, name, patterns):
+                if private_media_path(candidate) or candidate.is_symlink() or _matches_exclude(rel, name, patterns):
                     continue
                 try:
                     resolved = candidate.resolve(strict=False)
@@ -304,7 +305,7 @@ def _discover_files(root: Path, recursive: bool, patterns: list[str]) -> list[tu
                 rel = candidate.relative_to(root).as_posix()
                 if candidate.suffix.lower() not in SUPPORTED_EXTENSIONS:
                     continue
-                if candidate.is_symlink() or _matches_exclude(rel, name, patterns):
+                if private_media_path(candidate) or candidate.is_symlink() or _matches_exclude(rel, name, patterns):
                     continue
                 try:
                     resolved = candidate.resolve(strict=True)
@@ -322,7 +323,7 @@ def _discover_files(root: Path, recursive: bool, patterns: list[str]) -> list[tu
         except OSError as exc:
             raise KnowledgeSourceError("The local folder could not be listed.") from exc
         for candidate in children:
-            if candidate.suffix.lower() not in SUPPORTED_EXTENSIONS or candidate.is_symlink():
+            if private_media_path(candidate) or candidate.suffix.lower() not in SUPPORTED_EXTENSIONS or candidate.is_symlink():
                 continue
             rel = candidate.name
             if _matches_exclude(rel, candidate.name, patterns):
@@ -343,6 +344,8 @@ def _discover_files(root: Path, recursive: bool, patterns: list[str]) -> list[tu
 def _read_file(path: Path) -> tuple[bytes, str, int, int]:
     try:
         before = path.stat()
+        if before.st_nlink != 1 or private_media_path(path):
+            raise KnowledgeImportError("Private or linked inputs cannot be indexed.")
         if before.st_size > settings.max_upload_bytes:
             raise KnowledgeImportError(
                 f"File exceeds the {settings.max_upload_bytes // (1024 * 1024)} MB indexing limit.",
@@ -354,7 +357,8 @@ def _read_file(path: Path) -> tuple[bytes, str, int, int]:
         raise
     except OSError as exc:
         raise KnowledgeImportError(f"Unable to read {path.name}: {exc}") from exc
-    if before.st_mtime_ns != after.st_mtime_ns or before.st_size != after.st_size:
+    if (not os.path.samestat(before, after) or after.st_nlink != 1
+            or before.st_mtime_ns != after.st_mtime_ns or before.st_size != after.st_size):
         raise KnowledgeImportError("File changed while HomeServer was reading it; it will be retried on the next scan.")
     return data, hashlib.sha256(data).hexdigest(), int(after.st_size), int(after.st_mtime_ns)
 
@@ -505,7 +509,9 @@ def scan_source(source_id: int) -> dict[str, Any]:
             ).fetchall()
         tracked = {str(row["relative_path"]): dict(row) for row in rows}
         current_paths = {relative for _, relative, _, _ in candidates}
-        missing = {key: value for key, value in tracked.items() if key not in current_paths}
+        # Exclusion is not evidence that a previously tracked source was deleted.
+        missing = {key: value for key, value in tracked.items()
+                   if key not in current_paths and not private_media_path(root / key)}
         missing_by_hash: dict[str, list[dict[str, Any]]] = {}
         for row in missing.values():
             digest = str(row.get("content_hash") or "")
