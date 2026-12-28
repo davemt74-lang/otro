@@ -204,9 +204,12 @@ def validate_app_data(target_root:Path,database_path:Path,manifest:dict[str,Any]
         }
 
     app_root=target_root/"app-data"
-    connection=sqlite3.connect(database_path)
+    # Staged ZIP entries are single-file snapshots. Validation must neither
+    # replay a sidecar nor write lock files into the verified inventory.
+    connection=sqlite3.connect(database_path.absolute().as_uri()+"?mode=ro&immutable=1",uri=True)
     connection.row_factory=sqlite3.Row
     try:
+        connection.execute("PRAGMA trusted_schema=OFF")
         table=connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='homeserver_apps'"
         ).fetchone()
@@ -236,9 +239,12 @@ def validate_app_data(target_root:Path,database_path:Path,manifest:dict[str,Any]
                 files+=1
                 total+=path.stat().st_size
                 rel=path.relative_to(app_dir)
-                if rel.parts and rel.parts[0]=="sqlite" and path.suffix.lower()==".db":
+                if rel.parts and rel.parts[0].casefold()=="sqlite":
+                    if rel.parts[0]!="sqlite" or len(rel.parts)!=2 or path.suffix.lower()!=".db":
+                        raise BackupProtectionError("Backup app SQLite data contains a sidecar or unexpected file.")
                     try:
-                        connection=sqlite3.connect(path)
+                        connection=sqlite3.connect(path.absolute().as_uri()+"?mode=ro&immutable=1",uri=True)
+                        connection.execute("PRAGMA trusted_schema=OFF")
                         quick=[str(row[0]) for row in connection.execute("PRAGMA quick_check").fetchall()]
                     except sqlite3.DatabaseError as exc:
                         raise BackupProtectionError("Backup contains an invalid app SQLite database.") from exc

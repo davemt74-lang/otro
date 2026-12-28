@@ -1,0 +1,30 @@
+name: HomeServer R7 startup and restore
+on:
+  push:
+    branches: [codex/homeserver-r7-phase1]
+  pull_request:
+    paths:
+      - 'app/services/restore*.py'
+      - 'app/services/backup*.py'
+      - 'app/services/schema_readiness.py'
+      - 'desktop/launcher.py'
+      - 'desktop/bootstrap.py'
+      - 'desktop/inventory.py'
+      - 'scripts/check_r7_recovery.py'
+      - 'tests/restore*.py'
+      - '.github/workflows/homeserver-r7-safety.yml'
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python scripts/check_r7_recovery.py

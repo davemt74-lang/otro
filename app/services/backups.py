@@ -8,8 +8,11 @@ import shutil
 import sqlite3
 import stat
 import tempfile
+import threading
 import uuid
 import zipfile
+import zlib
+from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
@@ -25,11 +28,13 @@ BACKUP_SUFFIX = ".zip"
 MANIFEST_NAME = "manifest.json"
 RESTORE_STATE_NAME = "restore-state.json"
 RESTORE_RESULT_NAME = "restore-result.json"
+RESTORE_LOCK = threading.RLock()
+_METADATA_LIMIT = 1024 * 1024
+_STAGE_RESERVE = 2 * _METADATA_LIMIT
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 WINDOWS_RESERVED_NAMES = {
-    "CON", "PRN", "AUX", "NUL",
-    *(f"COM{i}" for i in range(1, 10)),
-    *(f"LPT{i}" for i in range(1, 10)),
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+    *(f"{prefix}{i}" for prefix in ("COM", "LPT") for i in "123456789¹²³"),
 }
 WINDOWS_FORBIDDEN_CHARS = set('<>:"|?*')
 
@@ -56,11 +61,16 @@ def _sha256_path(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _check_space(directory: Path, needed: int) -> None:
+    if shutil.disk_usage(directory).free < needed + _STAGE_RESERVE:
+        raise BackupError("Insufficient free space to stage this backup safely.", 507)
+
+
 def _sha256_stream_to_file(source: BinaryIO, target: Path, max_bytes: int) -> tuple[int, str]:
     digest = hashlib.sha256()
     total = 0
     target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("wb") as output:
+    with target.open("xb") as output:
         while True:
             chunk = source.read(1024 * 1024)
             if not chunk:
@@ -71,6 +81,7 @@ def _sha256_stream_to_file(source: BinaryIO, target: Path, max_bytes: int) -> tu
                     f"Backup upload exceeds the {max_bytes // (1024 * 1024)} MB limit.",
                     status_code=413,
                 )
+            _check_space(target.parent, len(chunk))
             digest.update(chunk)
             output.write(chunk)
         output.flush()
@@ -88,17 +99,54 @@ def _sqlite_schema_version(connection: sqlite3.Connection) -> int:
     return int(row[0] if row else 1)
 
 
+def _knowledge_references(connection: sqlite3.Connection, tables: set[str]) -> dict[str, tuple[int, str]]:
+    """Link document and recording bytes to their owning rows, independently of the ZIP."""
+    refs: dict[str, tuple[int, str]] = {}
+
+    def add(name: str, size: int, digest: str) -> None:
+        if (type(size) is not int or size < 0 or not isinstance(digest, str)
+                or not SHA256_RE.fullmatch(digest) or name in refs):
+            raise BackupError("Invalid or duplicate knowledge file reference.")
+        if len(refs) >= settings.max_backup_entries:
+            raise BackupError("Too many knowledge file references.")
+        refs[name] = (size, digest)
+
+    if "knowledge_documents" in tables:
+        for name, size, digest in connection.execute(
+            """SELECT kd.stored_name, kd.size_bytes, ki.content_hash
+               FROM knowledge_documents kd LEFT JOIN knowledge_items ki ON ki.id = kd.knowledge_item_id"""
+        ):
+            if not isinstance(name, str) or "/" in _safe_member_name(name):
+                raise BackupError("Backup contains an invalid stored knowledge-file name.")
+            add(name, size, digest)
+    for (raw,) in connection.execute("SELECT metadata_json FROM knowledge_items"):
+        metadata = json.loads(raw or "{}")
+        if not isinstance(metadata, dict) or not isinstance(metadata.get("assets", []), list):
+            raise BackupError("Invalid knowledge attachment metadata.")
+        for asset in metadata.get("assets", []):
+            name = asset.get("stored_name") if isinstance(asset, dict) else None
+            if not isinstance(name, str) or not re.fullmatch(
+                r"attachments/[a-f0-9]{32}\.(?:webm|ogg|m4a|mp3|wav)", name
+            ):
+                raise BackupError("Invalid recording attachment reference.")
+            add(name, asset.get("size_bytes"), asset.get("sha256"))
+    return refs
+
+
 def _validate_sqlite_database(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise BackupError("Backup database is missing.")
     try:
-        connection = sqlite3.connect(path)
+        # Staged backups are standalone database snapshots. Never replay a journal
+        # or create a WAL sidecar while validating their contents.
+        mode = "?mode=ro" if path == settings.db_path else "?mode=ro&immutable=1"
+        connection = sqlite3.connect(path.absolute().as_uri() + mode, uri=True)
+        connection.execute("PRAGMA trusted_schema=OFF")
         connection.row_factory = sqlite3.Row
         quick = [row[0] for row in connection.execute("PRAGMA quick_check").fetchall()]
         if quick != ["ok"]:
             raise BackupError("Backup database failed SQLite integrity validation.")
-        foreign = connection.execute("PRAGMA foreign_key_check").fetchall()
-        if foreign:
+        if connection.execute("PRAGMA foreign_key_check").fetchone():
             raise BackupError("Backup database contains foreign-key violations.")
         tables = {
             row[0]
@@ -113,18 +161,14 @@ def _validate_sqlite_database(path: Path) -> dict[str, Any]:
                 f"Backup schema v{schema_version} is newer than this HomeServer supports "
                 f"(v{_supported_schema_version()})."
             )
-        referenced_files: list[str] = []
-        if "knowledge_documents" in tables:
-            for row in connection.execute("SELECT stored_name FROM knowledge_documents ORDER BY stored_name").fetchall():
-                stored = str(row[0] or "").strip()
-                if not stored or Path(stored).name != stored or "/" in stored or "\\" in stored:
-                    raise BackupError("Backup contains an invalid stored knowledge-file name.")
-                referenced_files.append(stored)
-        return {"schema_version": schema_version, "referenced_files": referenced_files}
+        refs = _knowledge_references(connection, tables)
+        return {"schema_version": schema_version, "referenced_files": sorted(refs), "references": refs}
     except BackupError:
         raise
     except sqlite3.DatabaseError as exc:
         raise BackupError("Backup database could not be opened as SQLite.") from exc
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise BackupError("Backup database contains invalid metadata.") from exc
     finally:
         try:
             connection.close()  # type: ignore[possibly-undefined]
@@ -134,7 +178,8 @@ def _validate_sqlite_database(path: Path) -> dict[str, Any]:
 
 def _snapshot_database(target: Path) -> int:
     target.parent.mkdir(parents=True, exist_ok=True)
-    source = connect()
+    # Do not change journal mode on the live generation to read a snapshot.
+    source = sqlite3.connect(settings.db_path.absolute().as_uri() + "?mode=ro", uri=True, timeout=30)
     destination = sqlite3.connect(target)
     try:
         source.backup(destination)
@@ -156,6 +201,9 @@ def _copy_knowledge_files(target_root: Path) -> list[Path]:
         if not source.is_file():
             continue
         relative = source.relative_to(source_root)
+        if relative.parts[0].casefold() == ".incoming":
+            # Incomplete uploads and their resumable state are not committed data.
+            continue
         target = target_root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
@@ -175,12 +223,14 @@ def _manifest_file_entry(root: Path, relative_path: str) -> dict[str, Any]:
 def create_backup(reason: str = "manual") -> dict[str, Any]:
     from . import backup_protection
 
+    reason_text = str(reason or "manual").strip().lower()[:80] or "manual"
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     settings.backups_dir.mkdir(parents=True, exist_ok=True)
     if not settings.db_path.exists():
+        if reason_text == "pre-restore":
+            raise BackupError("The original database is unavailable. Restore stopped.")
         initialize_database()
 
-    reason_text = str(reason or "manual").strip().lower()[:80] or "manual"
     timestamp = _utc_now().strftime("%Y%m%d-%H%M%SZ")
     filename = f"{BACKUP_PREFIX}{timestamp}-{uuid.uuid4().hex[:8]}{BACKUP_SUFFIX}"
     final_path = settings.backups_dir / filename
@@ -193,7 +243,9 @@ def create_backup(reason: str = "manual") -> dict[str, Any]:
         knowledge_root = root / "knowledge" / "files"
         copied_files = _copy_knowledge_files(knowledge_root)
 
-        protection_policy = backup_protection.policy()
+        with closing(sqlite3.connect(database_path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)) as snapshot:
+            policy = snapshot.execute("SELECT include_app_data FROM backup_policy WHERE singleton_id=1").fetchone()
+            protection_policy = {"include_app_data": bool(policy[0]) if policy else True}
         app_snapshot = {"archive_paths": [], "apps": [], "bytes": 0, "files": 0}
         if protection_policy["include_app_data"]:
             app_snapshot = backup_protection.snapshot_app_data(root,database_path)
@@ -231,10 +283,15 @@ def create_backup(reason: str = "manual") -> dict[str, Any]:
             "app_data_files": app_snapshot["files"],
             "files": file_entries,
         }
-        (root / MANIFEST_NAME).write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
+        # Prove the local inventory is restorable before publishing a new
+        # recovery point or allowing retention to prune an earlier one.
+        metadata = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
+        if (len(metadata) > _METADATA_LIMIT
+                or len(metadata) + sum(entry["size"] for entry in file_entries) > settings.max_backup_uncompressed_bytes):
+            raise BackupError("Backup inventory exceeds this HomeServer's restore limits.", 413)
+        _validate_manifest_shape(manifest)
+        _validate_payload(root, manifest, file_entries)
+        _write_new(root / MANIFEST_NAME, metadata)
 
         try:
             with zipfile.ZipFile(
@@ -247,17 +304,17 @@ def create_backup(reason: str = "manual") -> dict[str, Any]:
                 archive.write(root / MANIFEST_NAME, MANIFEST_NAME)
                 for relative in sorted(archive_paths):
                     archive.write(root / PurePosixPath(relative), relative)
+            if temporary_archive.stat().st_size > settings.max_backup_upload_bytes:
+                raise BackupError(
+                    "Backup archive exceeds this HomeServer's restore-upload safety limit. "
+                    "Reduce backup coverage or app data before creating another archive.",
+                    413,
+                )
+            with temporary_archive.open("r+b") as handle:
+                os.fsync(handle.fileno())
             os.replace(temporary_archive, final_path)
         finally:
             temporary_archive.unlink(missing_ok=True)
-
-    if final_path.stat().st_size > settings.max_backup_upload_bytes:
-        final_path.unlink(missing_ok=True)
-        raise BackupError(
-            "Backup archive exceeds this HomeServer's restore-upload safety limit. "
-            "Reduce backup coverage or app data before creating another archive.",
-            413,
-        )
 
     result = {
         "name": filename,
@@ -275,6 +332,10 @@ def create_backup(reason: str = "manual") -> dict[str, Any]:
         "size_bytes": final_path.stat().st_size,
         "sha256": _sha256_path(final_path),
     }
+    if reason_text == "pre-restore":
+        # An interrupted restore must never evict an earlier recovery point.
+        result["retention_deleted_count"] = 0
+        return result
     try:
         retention = backup_protection.prune_backups(list_backups(), delete_backup, protect_name=filename)
         result["retention_deleted_count"] = retention["deleted_count"]
@@ -305,12 +366,12 @@ def _read_manifest_from_archive(path: Path) -> dict[str, Any]:
     try:
         with zipfile.ZipFile(path, "r") as archive:
             info = archive.getinfo(MANIFEST_NAME)
-            if info.file_size > 1024 * 1024:
+            if info.file_size > _METADATA_LIMIT:
                 raise BackupError("Backup manifest is unexpectedly large.")
-            return json.loads(archive.read(info).decode("utf-8"))
+            return _decode_metadata(archive.read(info))
     except BackupError:
         raise
-    except (KeyError, zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (KeyError, zipfile.BadZipFile, ValueError, RuntimeError, zlib.error, EOFError) as exc:
         raise BackupError("Backup archive does not contain a valid HomeServer manifest.") from exc
 
 
@@ -365,41 +426,88 @@ def delete_backup(name: str) -> bool:
     return True
 
 
+def _decode_metadata(data: bytes) -> dict[str, Any]:
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise BackupError("Backup metadata contains duplicate keys.")
+        return result
+
+    try:
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+        if not isinstance(value, dict):
+            raise ValueError
+        # Do not accept non-finite numbers or invalid Unicode in restore reports.
+        json.dumps(value, allow_nan=False, ensure_ascii=False).encode("utf-8")
+        return value
+    except (ValueError, RecursionError) as exc:
+        raise BackupError("Backup metadata is invalid.") from exc
+
+
 def _safe_member_name(name: str) -> str:
     if not name or "\\" in name or len(name) > 1024:
         raise BackupError("Backup contains an unsafe archive path.")
     pure = PurePosixPath(name)
-    if pure.is_absolute() or any(part in {"", ".", ".."} for part in pure.parts):
+    if pure.is_absolute() or any(part in {"", ".", ".."} for part in name.split("/")):
         raise BackupError("Backup contains an unsafe archive path.")
     for part in pure.parts:
         if len(part) > 255 or part != part.rstrip(" ."):
             raise BackupError("Backup contains a path that is not portable to Windows.")
         if any(ord(char) < 32 or char in WINDOWS_FORBIDDEN_CHARS for char in part):
             raise BackupError("Backup contains a path that is not portable to Windows.")
-        stem = part.split(".", 1)[0].upper()
+        stem = part.split(".", 1)[0].rstrip().upper()
         if stem in WINDOWS_RESERVED_NAMES:
             raise BackupError("Backup contains a Windows-reserved file name.")
     return pure.as_posix()
 
 
-def _is_symlink(info: zipfile.ZipInfo) -> bool:
-    mode = (info.external_attr >> 16) & 0o170000
-    return mode == stat.S_IFLNK
+def _validate_app_inventory(manifest: dict[str, Any], entries: list[dict[str, Any]]) -> None:
+    sizes: dict[str, tuple[int, int]] = {}
+    for entry in entries:
+        if not entry["path"].startswith("app-data/"):
+            continue
+        parts = entry["path"].split("/")
+        if len(parts) < 3 or not manifest["coverage"]["app_data"]:
+            raise BackupError("Backup app data conflicts with declared coverage.")
+        if parts[2].casefold() == "sqlite" and (
+            parts[2] != "sqlite" or len(parts) != 4 or not parts[3].lower().endswith(".db")
+        ):
+            raise BackupError("Backup app SQLite files must be complete snapshots.")
+        count, size = sizes.get(parts[1], (0, 0))
+        sizes[parts[1]] = (count + 1, size + entry["size"])
+    if (manifest.get("app_data_files") != sum(count for count, _ in sizes.values())
+            or manifest.get("app_data_bytes") != sum(size for _, size in sizes.values())
+            or type(manifest.get("app_data_files")) is not int
+            or type(manifest.get("app_data_bytes")) is not int):
+        raise BackupError("Backup app totals do not match the file inventory.")
+    apps = manifest.get("apps")
+    if not isinstance(apps, list) or (apps and not manifest["coverage"]["app_data"]):
+        raise BackupError("Backup app inventory is invalid.")
+    seen: set[str] = set()
+    for app in apps:
+        app_id = app.get("app_id") if isinstance(app, dict) else None
+        if (not isinstance(app_id, str) or "/" in _safe_member_name(app_id)
+                or app_id.casefold() in seen or type(app.get("files")) is not int
+                or type(app.get("bytes")) is not int
+                or (app["files"], app["bytes"]) != sizes.pop(app_id, (0, 0))):
+            raise BackupError("Backup per-app inventory is inconsistent.")
+        seen.add(app_id.casefold())
+    if sizes:
+        raise BackupError("Backup app inventory omits app data.")
 
 
 def _validate_manifest_shape(manifest: dict[str, Any]) -> list[dict[str, Any]]:
-    if manifest.get("format") != BACKUP_FORMAT:
+    if not isinstance(manifest, dict) or manifest.get("format") != BACKUP_FORMAT:
         raise BackupError("Unsupported HomeServer backup format.")
-    try:
-        format_version = int(manifest.get("format_version") or 1)
-    except (TypeError, ValueError) as exc:
-        raise BackupError("Backup manifest has an invalid format version.") from exc
-    if format_version not in SUPPORTED_BACKUP_FORMAT_VERSIONS:
+    format_version = manifest.get("format_version", 1)
+    if type(format_version) is not int or format_version not in SUPPORTED_BACKUP_FORMAT_VERSIONS:
         raise BackupError("Unsupported HomeServer backup format version.")
-    try:
-        manifest_schema = int(manifest.get("schema_version"))
-    except (TypeError, ValueError) as exc:
-        raise BackupError("Backup manifest has an invalid schema version.") from exc
+    for field in ("app_version", "created_at"):
+        if field in manifest and (not isinstance(manifest[field], str) or len(manifest[field]) > 128):
+            raise BackupError("Invalid restore display metadata.")
+    manifest_schema = manifest.get("schema_version")
+    if type(manifest_schema) is not int or manifest_schema < 1:
+        raise BackupError("Backup manifest has an invalid schema version.")
     if manifest_schema > _supported_schema_version():
         raise BackupError(
             f"Backup schema v{manifest_schema} is newer than this HomeServer supports "
@@ -408,6 +516,8 @@ def _validate_manifest_shape(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     raw_files = manifest.get("files")
     if not isinstance(raw_files, list) or not raw_files:
         raise BackupError("Backup manifest does not contain a file inventory.")
+    if len(raw_files) + 1 > settings.max_backup_entries:
+        raise BackupError("Backup inventory contains too many entries.")
     entries: list[dict[str, Any]] = []
     seen: set[str] = set()
     seen_casefold: set[str] = set()
@@ -427,30 +537,79 @@ def _validate_manifest_shape(manifest: dict[str, Any]) -> list[dict[str, Any]]:
         )
         if not allowed:
             raise BackupError("Backup manifest contains a file outside the HomeServer backup allowlist.")
-        try:
-            size = int(raw.get("size"))
-        except (TypeError, ValueError) as exc:
-            raise BackupError("Backup manifest contains an invalid file size.") from exc
+        if path.casefold().split("/")[:3] == ["knowledge", "files", ".incoming"]:
+            raise BackupError("Backup contains unfinished transfer state.")
+        size = raw.get("size")
         digest = str(raw.get("sha256") or "").lower()
-        if size < 0 or not SHA256_RE.fullmatch(digest):
+        if type(size) is not int or size < 0 or not SHA256_RE.fullmatch(digest):
             raise BackupError("Backup manifest contains invalid integrity metadata.")
         entries.append({"path": path, "size": size, "sha256": digest})
+    if sum(entry["size"] for entry in entries) > settings.max_backup_uncompressed_bytes:
+        raise BackupError("Backup inventory expands beyond the configured safety limit.")
+    folders: dict[str, str] = {}
+    for path in seen:
+        for parent in PurePosixPath(path).parents:
+            folder = parent.as_posix()
+            folded = folder.casefold()
+            if folded in seen_casefold or folders.setdefault(folded, folder) != folder:
+                raise BackupError("Backup file and folder paths conflict on Windows.")
     if "database/homeserver.db" not in seen:
         raise BackupError("Backup manifest does not include the HomeServer database.")
-    if format_version == 1 and any(path.startswith("app-data/") for path in seen):
-        raise BackupError("Legacy v1 backup unexpectedly contains app data.")
     if format_version >= 2:
         coverage = manifest.get("coverage")
-        if not isinstance(coverage, dict):
+        if (not isinstance(coverage, dict) or coverage.get("database") is not True
+                or coverage.get("knowledge_files") is not True or type(coverage.get("app_data")) is not bool):
             raise BackupError("Backup manifest is missing its coverage declaration.")
         for excluded in ("security_secrets","runtime_state","backup_archives","restore_staging","app_recovery_snapshots"):
             if bool(coverage.get(excluded)):
                 raise BackupError("Backup manifest declares unsupported protected data coverage.")
+        _validate_app_inventory(manifest, entries)
+    else:
+        coverage = manifest.get("coverage", {})
+        if (not isinstance(coverage, dict) or coverage.get("app_data")
+                or any(manifest.get(key) for key in ("app_data_files", "app_data_bytes", "apps"))):
+            raise BackupError("Legacy backup declares unsupported app coverage.")
     return entries
+
+
+def _validate_payload(root: Path, manifest: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str, Any]:
+    from . import backup_protection
+
+    path = root / "database" / "homeserver.db"
+    database = _validate_sqlite_database(path)
+    if manifest["schema_version"] != database["schema_version"]:
+        raise BackupError("Backup manifest schema version does not match its database.")
+    by_path = {item["path"]: item for item in entries}
+    for name, expected in database["references"].items():
+        entry = by_path.get("knowledge/files/" + name)
+        if entry is None or expected != (entry["size"], entry["sha256"]):
+            raise BackupError("Backup document or attachment is missing or differs from its database reference.")
+    try:
+        apps = backup_protection.validate_app_data(root, path, manifest)
+    except backup_protection.BackupProtectionError as exc:
+        raise BackupError(str(exc), exc.status_code) from exc
+    except sqlite3.Error as exc:
+        raise BackupError("Backup app registry could not be verified.") from exc
+    if apps["included"]:
+        declared = {row["app_id"]: row for row in manifest["apps"]}
+        for registered in apps["apps"]:
+            app = declared.get(registered["app_id"], {})
+            if any(app.get(key) != value for key, value in registered.items()):
+                raise BackupError("Backup app ID, key or version differs from its database registration.")
+    return {"manifest": manifest, "database": database, "app_data": apps, "file_count": len(entries)}
+
+
+def _write_new(path: Path, data: bytes) -> None:
+    with path.open("xb") as output:
+        output.write(data)
+        output.flush()
+        os.fsync(output.fileno())
 
 
 def _extract_and_validate_archive(archive_path: Path, target_root: Path) -> dict[str, Any]:
     try:
+        if archive_path.stat().st_size > settings.max_backup_upload_bytes:
+            raise BackupError("Backup archive exceeds the restore-upload safety limit.", 413)
         with zipfile.ZipFile(archive_path, "r") as archive:
             infos = archive.infolist()
             if len(infos) > settings.max_backup_entries:
@@ -460,18 +619,22 @@ def _extract_and_validate_archive(archive_path: Path, target_root: Path) -> dict
             total_uncompressed = 0
             info_by_name: dict[str, zipfile.ZipInfo] = {}
             for info in infos:
-                raw_name = info.filename.rstrip("/") if info.filename.endswith("/") else info.filename
-                name = _safe_member_name(raw_name)
+                if info.orig_filename != info.filename:
+                    raise BackupError("Backup contains an ambiguous archive path.")
+                name = _safe_member_name(info.filename.removesuffix("/"))
                 folded = name.casefold()
                 if name in seen_names or folded in seen_casefold:
                     raise BackupError("Backup archive contains duplicate or Windows-colliding paths.")
                 seen_names.add(name)
                 seen_casefold.add(folded)
-                if _is_symlink(info):
-                    raise BackupError("Backup archive contains a symbolic link.")
+                file_type = stat.S_IFMT(info.external_attr >> 16)
+                if file_type not in (0, stat.S_IFDIR if info.is_dir() else stat.S_IFREG):
+                    raise BackupError("Backup archive contains a link or special file.")
                 if info.flag_bits & 0x1:
                     raise BackupError("Encrypted ZIP entries are not supported by this backup format.")
                 if info.is_dir():
+                    if info.file_size:
+                        raise BackupError("Backup directory unexpectedly contains data.")
                     continue
                 total_uncompressed += int(info.file_size)
                 if total_uncompressed > settings.max_backup_uncompressed_bytes:
@@ -479,32 +642,31 @@ def _extract_and_validate_archive(archive_path: Path, target_root: Path) -> dict
                 info_by_name[name] = info
 
             manifest_info = info_by_name.get(MANIFEST_NAME)
-            if manifest_info is None or manifest_info.file_size > 1024 * 1024:
+            if manifest_info is None or manifest_info.file_size > _METADATA_LIMIT:
                 raise BackupError("Backup archive is missing a valid manifest.")
-            try:
-                manifest = json.loads(archive.read(manifest_info).decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise BackupError("Backup manifest is not valid UTF-8 JSON.") from exc
+            manifest_bytes = archive.read(manifest_info)
+            manifest = _decode_metadata(manifest_bytes)
             entries = _validate_manifest_shape(manifest)
             expected = {entry["path"] for entry in entries}
             actual = set(info_by_name) - {MANIFEST_NAME}
             if actual != expected:
                 raise BackupError("Backup archive contents do not match its integrity manifest.")
 
+            if any(info_by_name[entry["path"]].file_size != entry["size"] for entry in entries):
+                raise BackupError("Backup file size does not match its integrity manifest.")
             target_root.mkdir(parents=True, exist_ok=True)
-            (target_root / MANIFEST_NAME).write_text(
-                json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True),
-                encoding="utf-8",
-            )
+            _require_directory(target_root)
+            if any(target_root.iterdir()):
+                raise BackupError("Backup must be extracted into an empty staging directory.")
+            _check_space(target_root, total_uncompressed + 4096 * len(entries))
+            _write_new(target_root / MANIFEST_NAME, manifest_bytes)
             for entry in entries:
                 info = info_by_name[entry["path"]]
-                if int(info.file_size) != entry["size"]:
-                    raise BackupError("Backup file size does not match its integrity manifest.")
                 target = target_root.joinpath(*PurePosixPath(entry["path"]).parts)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 digest = hashlib.sha256()
                 written = 0
-                with archive.open(info, "r") as source, target.open("wb") as output:
+                with archive.open(info, "r") as source, target.open("xb") as output:
                     while True:
                         chunk = source.read(1024 * 1024)
                         if not chunk:
@@ -514,43 +676,86 @@ def _extract_and_validate_archive(archive_path: Path, target_root: Path) -> dict
                             raise BackupError("Backup file expanded beyond its declared size.")
                         digest.update(chunk)
                         output.write(chunk)
+                    output.flush()
+                    os.fsync(output.fileno())
                 if written != entry["size"] or digest.hexdigest() != entry["sha256"]:
                     raise BackupError("Backup file failed SHA-256 integrity validation.")
+        return _validate_payload(target_root, manifest, entries)
     except BackupError:
         raise
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, ValueError, RuntimeError, zlib.error, EOFError) as exc:
         raise BackupError("Uploaded file is not a valid ZIP backup.") from exc
+    except OSError as exc:
+        raise BackupError("Backup staging storage is unavailable or full.", 507) from exc
 
-    database_summary = _validate_sqlite_database(target_root / "database" / "homeserver.db")
-    if int(manifest["schema_version"]) != int(database_summary["schema_version"]):
-        raise BackupError("Backup manifest schema version does not match its database.")
-    for stored_name in database_summary["referenced_files"]:
-        if not (target_root / "knowledge" / "files" / stored_name).is_file():
-            raise BackupError("Backup is missing a knowledge file referenced by its database.")
+
+def _local_stat(path: Path) -> os.stat_result:
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise BackupError("Restore staging contains a link or reparse point.")
+    return info
+
+
+def _require_directory(path: Path, *, optional: bool = False) -> bool:
     try:
-        from . import backup_protection
-        app_data = backup_protection.validate_app_data(
-            target_root,
-            target_root / "database" / "homeserver.db",
-            manifest,
-        )
-    except Exception as exc:
-        if hasattr(exc, "status_code"):
-            raise BackupError(str(exc), int(getattr(exc, "status_code", 422))) from exc
-        raise
-    return {
-        "manifest": manifest,
-        "database": database_summary,
-        "app_data": app_data,
-        "file_count": len(entries),
-    }
+        if not stat.S_ISDIR(_local_stat(path).st_mode):
+            raise BackupError("Restore staging path is not a directory.")
+    except FileNotFoundError:
+        if optional:
+            return False
+        raise BackupError("Restore staging folder is missing.")
+    return True
+
+
+def _retire_previous(previous: Path) -> None:
+    # Retire by rename first. Even interrupted deletion cannot look like a
+    # previous, still valid restore waiting to be re-published.
+    retired = previous.with_name(f".superseded-{uuid.uuid4().hex}")
+    os.replace(previous, retired)
+    shutil.rmtree(retired, ignore_errors=True)
+
+
+def recover_interrupted_stage() -> None:
+    """Resolve only a pending-folder publication interrupted before application."""
+    with RESTORE_LOCK:
+        try:
+            if not _require_directory(settings.restore_dir, optional=True):
+                return
+            try:
+                (settings.restore_dir / "active-restore.json").lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise BackupError("Recovery is in progress. Pending restore cannot be changed.", 409)
+            pending = settings.pending_restore_dir
+            present = _require_directory(pending, optional=True)
+            previous = settings.restore_dir / ".pending-before-stage"
+            if _require_directory(previous, optional=True):
+                if not present:
+                    os.replace(previous, pending)
+                else:
+                    # Publication completed. Require valid new evidence before
+                    # cleaning up an interrupted replacement.
+                    _validate_staged_directory(pending)
+                    _retire_previous(previous)
+        except OSError as exc:
+            raise BackupError("Pending restore is locked or cannot be recovered.", 409) from exc
 
 
 def stage_restore(source: BinaryIO, original_name: str = "backup.zip") -> dict[str, Any]:
+    with RESTORE_LOCK:
+        recover_interrupted_stage()
+        try:
+            return _stage_restore(source, original_name)
+        except OSError as exc:
+            raise BackupError("Restore staging could not complete. Check storage and permissions.", 507) from exc
+
+
+def _stage_restore(source: BinaryIO, original_name: str) -> dict[str, Any]:
     settings.restore_dir.mkdir(parents=True, exist_ok=True)
     upload_path = settings.restore_dir / f".upload-{uuid.uuid4().hex}.zip"
     candidate = settings.restore_dir / f".candidate-{uuid.uuid4().hex}"
-    previous = settings.restore_dir / f".previous-{uuid.uuid4().hex}"
+    previous = settings.restore_dir / ".pending-before-stage"
     try:
         upload_size, upload_sha256 = _sha256_stream_to_file(
             source,
@@ -576,94 +781,117 @@ def stage_restore(source: BinaryIO, original_name: str = "backup.zip") -> dict[s
                 "app_data": False,
             },
         }
-        (candidate / RESTORE_STATE_NAME).write_text(
-            json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
+        state["manifest_sha256"] = _sha256_path(candidate / MANIFEST_NAME)
+        state_bytes = json.dumps(state, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        if len(state_bytes) > _METADATA_LIMIT:
+            raise BackupError("Restore state exceeds the staging metadata limit.")
+        _write_new(candidate / RESTORE_STATE_NAME, state_bytes)
 
         pending = settings.pending_restore_dir
-        if pending.exists():
+        replaced = _require_directory(pending, optional=True)
+        if replaced:
             os.replace(pending, previous)
         try:
             os.replace(candidate, pending)
         except Exception:
-            if previous.exists() and not pending.exists():
+            if replaced and not _require_directory(pending, optional=True):
                 os.replace(previous, pending)
             raise
-        shutil.rmtree(previous, ignore_errors=True)
+        if replaced:
+            with suppress(OSError):
+                _retire_previous(previous)
         return state
     finally:
-        upload_path.unlink(missing_ok=True)
+        with suppress(OSError):
+            upload_path.unlink(missing_ok=True)
+        # Never delete "previous" here. A failed rollback may have left it
+        # as the only intact copy of the original pending restore.
         shutil.rmtree(candidate, ignore_errors=True)
-        shutil.rmtree(previous, ignore_errors=True)
+
+
+def _regular_file_size(path: Path) -> int:
+    info = _local_stat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise BackupError("Restore staging requires ordinary, unlinked files.")
+    return info.st_size
 
 
 def _validate_staged_directory(root: Path) -> dict[str, Any]:
-    manifest_path = root / MANIFEST_NAME
-    state_path = root / RESTORE_STATE_NAME
-    if not manifest_path.is_file() or not state_path.is_file():
-        raise BackupError("Pending restore is incomplete.")
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise BackupError("Pending restore metadata is invalid.") from exc
-    entries = _validate_manifest_shape(manifest)
-    for entry in entries:
-        path = root.joinpath(*PurePosixPath(entry["path"]).parts)
-        if not path.is_file() or path.stat().st_size != entry["size"] or _sha256_path(path) != entry["sha256"]:
-            raise BackupError("Pending restore failed integrity re-validation.")
-    database = _validate_sqlite_database(root / "database" / "homeserver.db")
-    if int(manifest["schema_version"]) != int(database["schema_version"]):
-        raise BackupError("Pending restore schema metadata no longer matches its database.")
-    for stored_name in database["referenced_files"]:
-        if not (root / "knowledge" / "files" / stored_name).is_file():
-            raise BackupError("Pending restore is missing a referenced knowledge file.")
-    try:
-        from . import backup_protection
-        app_data = backup_protection.validate_app_data(
-            root,
-            root / "database" / "homeserver.db",
-            manifest,
-        )
-    except Exception as exc:
-        if hasattr(exc, "status_code"):
-            raise BackupError(str(exc), int(getattr(exc, "status_code", 422))) from exc
-        raise
-    return {
-        "manifest": manifest,
-        "state": state,
-        "database": database,
-        "app_data": app_data,
-        "file_count": len(entries),
-    }
+        if root == settings.pending_restore_dir:
+            _require_directory(settings.restore_dir)
+        _require_directory(root)
+        manifest_path = root / MANIFEST_NAME
+        state_path = root / RESTORE_STATE_NAME
+        manifest_size = _regular_file_size(manifest_path)
+        if max(manifest_size, _regular_file_size(state_path)) > _METADATA_LIMIT:
+            raise BackupError("Pending restore metadata is too large.")
+        manifest_bytes = manifest_path.read_bytes()
+        manifest = _decode_metadata(manifest_bytes)
+        state = _decode_metadata(state_path.read_bytes())
+        if (state.get("status") != "pending_restart"
+                or state.get("manifest_sha256") != hashlib.sha256(manifest_bytes).hexdigest()):
+            raise BackupError("Pending restore metadata changed or predates integrity checks. Stage the backup again.")
+        entries = _validate_manifest_shape(manifest)
+        if manifest_size + sum(entry["size"] for entry in entries) > settings.max_backup_uncompressed_bytes:
+            raise BackupError("Pending restore exceeds the expansion limit.")
+
+        # Verify the full tree, including hidden sidecars and directory links,
+        # before opening SQLite or letting a recursive copy see any of it.
+        expected = {entry["path"]: entry for entry in entries}
+        folders = {parent.as_posix() for name in expected for parent in PurePosixPath(name).parents}
+        todo = [root]
+        while todo:
+            for path in todo.pop().iterdir():
+                name = path.relative_to(root).as_posix()
+                if name in (MANIFEST_NAME, RESTORE_STATE_NAME):
+                    continue
+                if name in folders:
+                    _require_directory(path)
+                    todo.append(path)
+                    continue
+                entry = expected.pop(name, None)
+                if entry is None or _regular_file_size(path) != entry["size"] or _sha256_path(path) != entry["sha256"]:
+                    raise BackupError("Pending restore failed integrity re-validation.")
+        if expected:
+            raise BackupError("Pending restore is incomplete.")
+        validated = _validate_payload(root, manifest, entries)
+        if (state.get("schema_version") != manifest["schema_version"]
+                or state.get("format_version") != manifest.get("format_version", 1)
+                or state.get("file_count") != len(entries) or state.get("app_data") != validated["app_data"]):
+            raise BackupError("Pending restore metadata conflicts with the validated inventory.")
+        return {**validated, "state": state}
+    except OSError as exc:
+        raise BackupError("Pending restore data is missing or inaccessible.") from exc
 
 
 def pending_restore_info() -> dict[str, Any] | None:
-    pending = settings.pending_restore_dir
-    if not pending.is_dir():
-        return None
-    try:
-        validated = _validate_staged_directory(pending)
-        return {**validated["state"], "valid": True}
-    except BackupError as exc:
-        return {"status": "invalid", "valid": False, "error": str(exc)}
+    with RESTORE_LOCK:
+        try:
+            if not _require_directory(settings.restore_dir, optional=True):
+                return None
+            if not _require_directory(settings.pending_restore_dir, optional=True):
+                return None
+            validated = _validate_staged_directory(settings.pending_restore_dir)
+            return {**validated["state"], "valid": True}
+        except (BackupError, OSError) as exc:
+            return {"status": "invalid", "valid": False, "error": str(exc) if isinstance(exc, BackupError) else "Restore staging is unavailable."}
 
 
 def cancel_pending_restore() -> bool:
-    pending = settings.pending_restore_dir
-    if not pending.exists():
-        return False
-    shutil.rmtree(pending)
-    return True
+    with RESTORE_LOCK:
+        recover_interrupted_stage()
+        pending = settings.pending_restore_dir
+        if not _require_directory(pending, optional=True):
+            return False
+        _retire_previous(pending)
+        return True
 
 
 def _write_restore_result(payload: dict[str, Any]) -> None:
     settings.restore_dir.mkdir(parents=True, exist_ok=True)
-    target = settings.restore_dir / RESTORE_RESULT_NAME
-    temporary = settings.restore_dir / f".{RESTORE_RESULT_NAME}.tmp"
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(temporary, target)
+    from .restore_io import write_json
+    write_json(settings.restore_dir / RESTORE_RESULT_NAME, payload)
 
 
 def last_restore_result() -> dict[str, Any] | None:
@@ -676,147 +904,38 @@ def last_restore_result() -> dict[str, Any] | None:
         return {"status": "unknown", "error": "Restore result metadata is unreadable."}
 
 
-def _checkpoint_live_database() -> None:
-    if not settings.db_path.is_file():
-        return
-    connection = sqlite3.connect(settings.db_path, timeout=30)
+def _checkpoint_live_database() -> dict[str, Any]:
+    """A successful call is insufficient. Inspect SQLite's entire result row."""
+    version = sqlite3.sqlite_version_info
+    if not (version >= (3, 51, 3) or version[:2] == (3, 50) and version[2] >= 7
+            or version[:2] == (3, 44) and version[2] >= 6):
+        raise BackupError("This SQLite build requires WAL reset fix verification before a restore.", 409)
+    connection = sqlite3.connect(settings.db_path.absolute().as_uri() + "?mode=rw", uri=True, timeout=1)
     try:
-        connection.execute("PRAGMA busy_timeout=5000")
-        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        connection.execute("PRAGMA trusted_schema=OFF")
+        connection.execute("PRAGMA synchronous=FULL")
+        mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
+        row = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if row != ((0, 0, 0) if mode == "wal" else (0, -1, -1)):
+            raise BackupError(f"SQLite checkpoint incomplete {row!r}. Close the reader and retry.", 409)
+        return {
+            "engine": sqlite3.sqlite_version, "journal": mode, "checkpoint": list(row),
+            "synchronous": connection.execute("PRAGMA synchronous").fetchone()[0],
+            "compile_options": [r[0] for r in connection.execute("PRAGMA compile_options")],
+        }
     finally:
         connection.close()
 
 
 def apply_pending_restore() -> dict[str, Any] | None:
-    pending = settings.pending_restore_dir
-    if not pending.is_dir():
-        return None
+    from .restore_io import owns_runtime
+    from .restore_runtime import _check_pending, apply_pending_restore_for_startup
 
-    token = uuid.uuid4().hex
-    knowledge_parent = settings.knowledge_files_dir.parent
-    knowledge_parent.mkdir(parents=True, exist_ok=True)
-    new_database = settings.data_dir / f".restore-new-{token}.db"
-    old_database = settings.data_dir / f".restore-old-{token}.db"
-    new_knowledge = knowledge_parent / f".files-restore-new-{token}"
-    old_knowledge = knowledge_parent / f".files-restore-old-{token}"
-    pre_restore_backup: dict[str, Any] | None = None
-    swapped_database = False
-    swapped_knowledge = False
-    app_data_state: dict[str, Any] | None = None
-    invalidated_member_sessions = 0
-    had_database = settings.db_path.exists()
-    had_knowledge = settings.knowledge_files_dir.exists()
-
-    try:
-        from . import backup_protection
-
-        validated = _validate_staged_directory(pending)
-        app_data_state = backup_protection.prepare_app_data_restore(pending, token)
-        if had_database:
-            pre_restore_backup = create_backup("pre-restore")
-            _checkpoint_live_database()
-
-        shutil.copy2(pending / "database" / "homeserver.db", new_database)
-        staged_knowledge = pending / "knowledge" / "files"
-        if staged_knowledge.is_dir():
-            shutil.copytree(staged_knowledge, new_knowledge)
-        else:
-            new_knowledge.mkdir(parents=True, exist_ok=True)
-
-        if had_knowledge:
-            os.replace(settings.knowledge_files_dir, old_knowledge)
-        os.replace(new_knowledge, settings.knowledge_files_dir)
-        swapped_knowledge = True
-
-        backup_protection.swap_app_data(app_data_state)
-
-        if had_database:
-            os.replace(settings.db_path, old_database)
-        os.replace(new_database, settings.db_path)
-        swapped_database = True
-        Path(f"{settings.db_path}-wal").unlink(missing_ok=True)
-        Path(f"{settings.db_path}-shm").unlink(missing_ok=True)
-
-        initialize_database()
-        from .knowledge import ensure_knowledge_index
-
-        ensure_knowledge_index()
-        final_database = _validate_sqlite_database(settings.db_path)
-        invalidated_member_sessions = backup_protection.invalidate_restored_sessions()
-        with db() as connection:
-            connection.execute(
-                """
-                INSERT INTO activity_log(actor_type, actor_key, action, resource_type, resource_key, metadata_json)
-                VALUES ('system', 'restore', 'backup.restored', 'backup', ?, ?)
-                """,
-                (
-                    str(validated["state"].get("original_name") or "backup"),
-                    json.dumps(
-                        {
-                            "schema_version": final_database["schema_version"],
-                            "format_version": int(validated["manifest"].get("format_version") or 1),
-                            "app_data_restored": bool((app_data_state or {}).get("included")),
-                            "member_sessions_invalidated": invalidated_member_sessions,
-                            "pre_restore_backup": pre_restore_backup["name"] if pre_restore_backup else None,
-                        },
-                        separators=(",", ":"),
-                    ),
-                ),
-            )
-
-        shutil.rmtree(pending)
-        old_database.unlink(missing_ok=True)
-        shutil.rmtree(old_knowledge, ignore_errors=True)
-        backup_protection.finalize_app_data(app_data_state)
-        result = {
-            "status": "applied",
-            "applied_at": _iso_now(),
-            "backup_created_at": validated["manifest"].get("created_at"),
-            "backup_app_version": validated["manifest"].get("app_version"),
-            "format_version": int(validated["manifest"].get("format_version") or 1),
-            "schema_version": final_database["schema_version"],
-            "app_data_restored": bool((app_data_state or {}).get("included")),
-            "app_data": validated.get("app_data"),
-            "member_sessions_invalidated": invalidated_member_sessions,
-            "pre_restore_backup": pre_restore_backup["name"] if pre_restore_backup else None,
-        }
-        _write_restore_result(result)
-        return result
-    except Exception as exc:
-        try:
-            if swapped_database:
-                settings.db_path.unlink(missing_ok=True)
-                Path(f"{settings.db_path}-wal").unlink(missing_ok=True)
-                Path(f"{settings.db_path}-shm").unlink(missing_ok=True)
-            if old_database.exists():
-                os.replace(old_database, settings.db_path)
-            if app_data_state is not None:
-                backup_protection.rollback_app_data(app_data_state)
-            if swapped_knowledge:
-                shutil.rmtree(settings.knowledge_files_dir, ignore_errors=True)
-            if old_knowledge.exists():
-                os.replace(old_knowledge, settings.knowledge_files_dir)
-            elif not had_knowledge:
-                shutil.rmtree(settings.knowledge_files_dir, ignore_errors=True)
-        finally:
-            shutil.rmtree(pending, ignore_errors=True)
-            new_database.unlink(missing_ok=True)
-            shutil.rmtree(new_knowledge, ignore_errors=True)
-            if app_data_state is not None:
-                backup_protection.finalize_app_data(app_data_state)
-        _write_restore_result(
-            {
-                "status": "failed",
-                "failed_at": _iso_now(),
-                "error": str(exc)[:1000],
-                "pre_restore_backup": pre_restore_backup["name"] if pre_restore_backup else None,
-            }
-        )
-        raise BackupError(f"Pending restore could not be applied: {exc}") from exc
-    finally:
-        new_database.unlink(missing_ok=True)
-        shutil.rmtree(new_knowledge, ignore_errors=True)
-        old_database.unlink(missing_ok=True)
-        shutil.rmtree(old_knowledge, ignore_errors=True)
-        if app_data_state is not None:
-            backup_protection.finalize_app_data(app_data_state)
+    with RESTORE_LOCK:
+        if owns_runtime():
+            # The owning server may reject its own damaged upload, never swap live stores.
+            if _require_directory(settings.pending_restore_dir, optional=True):
+                _check_pending()
+                raise BackupError("Restart the server before applying the pending restore.", 409)
+            return None
+        return apply_pending_restore_for_startup()

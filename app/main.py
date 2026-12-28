@@ -29,7 +29,18 @@ UI_DIR = ROOT_DIR / "ui"
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(application: FastAPI):
+    # Direct ASGI starts must also check the same durable decision before any jobs.
+    from .services.restore_io import writer_lease
+    from .services.restore_runtime import guard_normal_start
+    with writer_lease(serving=True):
+        guard_normal_start()
+        async with _running_services(application):
+            yield
+
+
+@asynccontextmanager
+async def _running_services(_: FastAPI):
     initialize_database()
     from .services import homeserver_app_prebuilt
     homeserver_app_prebuilt.ensure_defaults()

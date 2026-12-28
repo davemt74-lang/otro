@@ -8,7 +8,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from desktop.bootstrap import ensure_loopback_proxy_bypass, prepare_data_directory  # noqa: E402
+from desktop.bootstrap import InventoryError, ensure_loopback_proxy_bypass, prepare_data_directory  # noqa: E402
 
 
 proxy_env = {
@@ -37,11 +37,12 @@ with tempfile.TemporaryDirectory(prefix="homeserver-bootstrap-") as root_value:
         environ=env,
     )
     preferred = local / "HomeServer" / "Data"
-    assert state["migration"] == "migrated_legacy"
-    assert Path(env["HOMESERVER_DATA_DIR"]) == preferred
-    assert (preferred / "homeserver.db").read_bytes() == b"legacy-sentinel"
-    assert not legacy.exists()
-    assert (preferred / "runtime" / "bootstrap-state.json").is_file()
+    # R7: selection is read-only. An upgrade must never migrate the legacy root.
+    assert state["migration"] == "not_applicable"
+    assert Path(env["HOMESERVER_DATA_DIR"]) == legacy
+    assert (legacy / "homeserver.db").read_bytes() == b"legacy-sentinel"
+    assert not preferred.exists()
+    assert not (legacy / "runtime").exists()
 
 with tempfile.TemporaryDirectory(prefix="homeserver-bootstrap-conflict-") as root_value:
     root = Path(root_value)
@@ -55,22 +56,21 @@ with tempfile.TemporaryDirectory(prefix="homeserver-bootstrap-conflict-") as roo
     (preferred / "current.txt").write_text("current", encoding="utf-8")
     env = {}
 
-    state = prepare_data_directory(
-        platform_name="nt",
-        home=home,
-        local_app_data=local,
-        environ=env,
-    )
-    assert state["migration"] == "conflict_preserved"
-    assert state["warning"]
-    assert Path(env["HOMESERVER_DATA_DIR"]) == preferred
+    try:
+        prepare_data_directory(platform_name="nt", home=home, local_app_data=local, environ=env)
+    except InventoryError as exc:
+        assert "Conflicting" in str(exc)
+    else:
+        raise AssertionError("Startup silently selected one of two populated data locations")
+    assert not env
+    assert not (preferred / "runtime").exists()
     assert (legacy / "legacy.txt").is_file()
     assert (preferred / "current.txt").is_file()
 
 with tempfile.TemporaryDirectory(prefix="homeserver-bootstrap-explicit-") as root_value:
     explicit = Path(root_value) / "custom"
     env = {"HOMESERVER_DATA_DIR": str(explicit)}
-    state = prepare_data_directory(platform_name="nt", environ=env)
+    state = prepare_data_directory(platform_name="nt", home=Path(root_value), environ=env)
     assert state["mode"] == "explicit"
     assert explicit.is_dir()
 

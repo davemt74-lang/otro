@@ -1,0 +1,40 @@
+"""Run the R7 first-build gate. Each check runs in a separate disposable profile."""
+from __future__ import annotations
+
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CHECKS = (
+    "bootstrap", "startup_inventory", "launcher_recovery", "schema_readiness_r7",
+    "restore_preflight_r7", "restore_content", "restore_authority_r7", "restore_wal_r7",
+    "restore_restarts_r7", "backup_security", "backups", "recovery",
+    "homeserver_backup_protection_v410", "migrations", "single_instance",
+    "shared_context_pairing_permissions", "vp3_account_pairing_v062", "connection_lifecycle",
+    "remote_bridge_sqlite_recovery", "reconnect_reconciliation_v246", "installer_contract",
+    "installer_space_budget", "component_packages",
+)
+
+
+def main() -> int:
+    failed = []
+    print(f"Python {sys.version.split()[0]}, SQLite {sqlite3.sqlite_version}, {sys.platform}", flush=True)
+    for name in CHECKS:
+        with tempfile.TemporaryDirectory(prefix="hs7-") as root:
+            env = dict(os.environ, HOME=root, USERPROFILE=root, LOCALAPPDATA=root,
+                       HOMESERVER_DATA_DIR=str(Path(root) / "isolated"))
+            result = subprocess.run([sys.executable, "-B", str(ROOT / "tests" / (name + ".py"))],
+                                    cwd=ROOT, env=env, timeout=240)
+            if result.returncode:
+                failed.append(name)
+            print("FAIL" if result.returncode else "PASS", name, flush=True)
+    print("R7 restore checks", len(CHECKS) - len(failed), "/", len(CHECKS), "failures", failed)
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
