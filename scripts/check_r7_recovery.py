@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,18 +21,27 @@ CHECKS = (
 )
 
 
+def check(name: str) -> tuple[str, bool]:
+    with tempfile.TemporaryDirectory(prefix="hs7-") as root:
+        env = dict(os.environ, HOME=root, USERPROFILE=root, LOCALAPPDATA=root,
+                   HOMESERVER_DATA_DIR=str(Path(root) / "isolated"))
+        result = subprocess.run([sys.executable, "-B", str(ROOT / "tests" / (name + ".py"))],
+                                cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=360)
+        return result.stdout.decode("utf-8", errors="replace"), result.returncode == 0
+
+
 def main() -> int:
     failed = []
     print(f"Python {sys.version.split()[0]}, SQLite {sqlite3.sqlite_version}, {sys.platform}", flush=True)
-    for name in CHECKS:
-        with tempfile.TemporaryDirectory(prefix="hs7-") as root:
-            env = dict(os.environ, HOME=root, USERPROFILE=root, LOCALAPPDATA=root,
-                       HOMESERVER_DATA_DIR=str(Path(root) / "isolated"))
-            result = subprocess.run([sys.executable, "-B", str(ROOT / "tests" / (name + ".py"))],
-                                    cwd=ROOT, env=env, timeout=240)
-            if result.returncode:
+    # Each probe owns an independent temporary installation. Keep each log
+    # with its own exit status and never substitute a final grouped exit code.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for name, (output, success) in zip(CHECKS, pool.map(check, CHECKS), strict=True):
+            print(output, end="")
+            if not success:
                 failed.append(name)
-            print("FAIL" if result.returncode else "PASS", name, flush=True)
+            print("PASS" if success else "FAIL", name, flush=True)
     print("R7 restore checks", len(CHECKS) - len(failed), "/", len(CHECKS), "failures", failed)
     return int(bool(failed))
 

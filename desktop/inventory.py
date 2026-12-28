@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import tempfile
 import sys
 from contextlib import closing
 from pathlib import Path
@@ -218,9 +219,20 @@ def _windows_disks() -> list | None:
     ConvertTo-Json -Compress -InputObject @($rows)
     """
     try:
-        response = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
-                                  capture_output=True, timeout=12, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
-        return json.loads(response.stdout)
+        # Even with -NoProfile, Windows PowerShell can populate its module
+        # cache below LOCALAPPDATA. Keep all helper state out of the inspected
+        # profile and limit module discovery to Windows' built-in commands.
+        with tempfile.TemporaryDirectory(prefix="hs7-disk-") as work:
+            env = dict(os.environ, LOCALAPPDATA=work, APPDATA=work, HOME=work,
+                       USERPROFILE=work, TEMP=work, TMP=work,
+                       PSModuleAnalysisCachePath=str(Path(work) / "ModuleAnalysisCache"),
+                       PSModulePath=str(shell.parent / "Modules"))
+            response = subprocess.run(
+                [str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
+                env=env, cwd=work, capture_output=True, timeout=12, check=True,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            return json.loads(response.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 

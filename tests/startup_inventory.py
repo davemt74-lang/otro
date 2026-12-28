@@ -26,6 +26,8 @@ def snapshot(root: Path) -> dict:
 
 
 class InventoryTests(unittest.TestCase):
+    maxDiff = None
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="homeserver-inventory-")
         self.addCleanup(temp.cleanup)
