@@ -59,12 +59,20 @@ def _owned(path: Path) -> bool:
         if not sid or not adv.OpenProcessToken(kernel.GetCurrentProcess(), 8, c.byref(token)):
             raise c.WinError(c.get_last_error())
         try:
-            size = w.DWORD()
-            adv.GetTokenInformation(token, 1, None, 0, c.byref(size))
-            user = c.create_string_buffer(size.value)
-            if not adv.GetTokenInformation(token, 1, user, size, c.byref(size)):
-                raise c.WinError(c.get_last_error())
-            return bool(adv.EqualSid(sid, c.c_void_p.from_buffer(user)))
+            # An elevated token may create a file under its TokenOwner SID,
+            # which can differ from TokenUser. Never accept arbitrary groups.
+            adv.GetTokenInformation.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.POINTER(w.DWORD)]
+            for kind in (1, 4):  # TokenUser, TokenOwner
+                size = w.DWORD()
+                adv.GetTokenInformation(token, kind, None, 0, c.byref(size))
+                if not size.value:
+                    raise c.WinError(c.get_last_error())
+                info = c.create_string_buffer(size.value)
+                if not adv.GetTokenInformation(token, kind, info, size, c.byref(size)):
+                    raise c.WinError(c.get_last_error())
+                if adv.EqualSid(sid, c.c_void_p.from_buffer(info)):
+                    return True
+            return False
         finally:
             kernel.CloseHandle(token)
     finally:

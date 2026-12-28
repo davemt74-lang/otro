@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
 from ..config import settings
-from ..database import connect, db, initialize_database, migration_files
+from ..database import initialize_database, migration_files
 
 BACKUP_FORMAT = "homeserver-backup-v1"
 BACKUP_FORMAT_VERSION = 2

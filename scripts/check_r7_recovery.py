@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECKS = (
     "bootstrap", "startup_inventory", "launcher_recovery", "schema_readiness_r7",
     "restore_preflight_r7", "restore_content", "restore_authority_r7", "restore_wal_r7",
-    "restore_restarts_r7", "backup_security", "backups", "recovery",
+    "restore_restarts_r7", "restore_integrity_r7", "backup_security", "backups", "recovery",
     "homeserver_backup_protection_v410", "migrations", "single_instance",
     "shared_context_pairing_permissions", "vp3_account_pairing_v062", "connection_lifecycle",
     "remote_bridge_sqlite_recovery", "reconnect_reconciliation_v246", "installer_contract",

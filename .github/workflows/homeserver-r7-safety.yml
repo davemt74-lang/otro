@@ -11,6 +11,7 @@ on:
       - 'desktop/bootstrap.py'
       - 'desktop/inventory.py'
       - 'scripts/check_r7_recovery.py'
+      - 'scripts/prepare_recovery_python.py'
       - 'tests/restore*.py'
       - '.github/workflows/homeserver-r7-safety.yml'
 permissions:
@@ -26,5 +27,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify and stage private Windows SQLite
+        run: python scripts/prepare_recovery_python.py
       - run: python -m pip install -r requirements.txt
       - run: python scripts/check_r7_recovery.py

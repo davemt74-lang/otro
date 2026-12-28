@@ -107,6 +107,10 @@ def _database_state() -> str:
             return "damaged"
     try:
         uri = settings.db_path.absolute().as_uri() + "?mode=ro"
+        # Under the startup lease a closed standalone WAL database can be
+        # inspected without creating empty WAL/SHM files on the original.
+        if not any(present(settings.data_dir / suffix) for suffix in SIDE):
+            uri += "&immutable=1"
         with closing(sqlite3.connect(uri, uri=True, timeout=1)) as conn:
             conn.execute("PRAGMA trusted_schema=OFF")
             if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
@@ -126,6 +130,7 @@ def _no_unresolved_data() -> None:
     if not present(settings.db_path):
         previous = (settings.knowledge_files_dir, settings.data_dir / APPS, settings.backups_dir,
                     settings.bootstrap_state_path, settings.remote_bridge_secret_path, settings.remote_https_session_path,
+                    settings.provider_credentials_path,
                     settings.restore_dir / COMMIT, settings.restore_dir / backups.RESTORE_RESULT_NAME)
         if any(present(p) for p in previous) or any(present(settings.data_dir / f) for f in SIDE):
             raise BackupError("Installation data exists without its database. Check the original volume.")
@@ -302,6 +307,12 @@ def _make_candidate(validated: dict, request_digest: str) -> dict:
     for name in (*SIDE, DB):
         present(settings.data_dir / name)
     source = _database_state()
+    if source != "healthy" and any(present(path) for path in (
+            settings.remote_bridge_secret_path, settings.remote_https_session_path,
+            settings.provider_credentials_path)):
+        # Do not attach a replacement database to an existing remote session.
+        # Leave both the local identity and its original data exactly where they are.
+        raise BackupError("Current access cannot be reconciled with the original database. Keep this installation offline.")
     token = uuid.uuid4().hex
     state = {"operation_id": token, "source": source, "apps": apps, "phase": "switching", "moves": []}
     work, old, new = _paths(state)
@@ -329,7 +340,8 @@ def _make_candidate(validated: dict, request_digest: str) -> dict:
     info = restore_content.prepare_content(pending / "database" / DB,
                                            settings.db_path if source == "healthy" else None, db)
     restore_content.verify_app_authority(db, manifest, live_app_data=settings.data_dir / APPS)
-    for name in ([FILES, APPS] if apps else [FILES]):
+    file_stores = (FILES, APPS) if apps else (FILES,)
+    for name in file_stores:
         _boundary("copy:" + name)
         if present(pending / name):
             shutil.copytree(pending / name, new / name)
@@ -342,7 +354,7 @@ def _make_candidate(validated: dict, request_digest: str) -> dict:
     state["bundle_sha256"] = readiness["bundle_sha256"]
     schema = _verify_db(db, new / FILES)
     state["new"] = _inventory(new, keys, flush=True)
-    for name in ([FILES, APPS] if apps else [FILES]):
+    for name in file_stores:
         expected = digest(pending / name)
         if expected is None:
             if any((new / name).iterdir()):

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import sqlite3
 import uuid
@@ -275,71 +274,6 @@ def validate_app_data(target_root:Path,database_path:Path,manifest:dict[str,Any]
         "bytes":total,
         "warning":None,
     }
-
-
-def prepare_app_data_restore(pending:Path,token:str)->dict[str,Any]:
-    staged=pending/"app-data"
-    target=settings.data_dir/"app-data"
-    try:
-        manifest=json.loads((pending/"manifest.json").read_text(encoding="utf-8"))
-    except (OSError,UnicodeDecodeError,json.JSONDecodeError) as exc:
-        raise BackupProtectionError("Pending restore manifest is unavailable for app-data preparation.") from exc
-    coverage=manifest.get("coverage") if isinstance(manifest.get("coverage"),dict) else {}
-    included=int(manifest.get("format_version") or 1)>=2 and bool(coverage.get("app_data"))
-    if not included:
-        return {"included":False,"new":None,"old":None,"target":target,"had_target":target.exists()}
-    if not staged.is_dir():
-        staged.mkdir(parents=True,exist_ok=True)
-    new=settings.data_dir/f".app-data-restore-new-{token}"
-    old=settings.data_dir/f".app-data-restore-old-{token}"
-    shutil.copytree(staged,new,symlinks=False)
-    return {"included":True,"new":new,"old":old,"target":target,"had_target":target.exists()}
-
-
-def swap_app_data(state:dict[str,Any])->None:
-    if not state.get("included"):
-        return
-    target:Path=state["target"]
-    new:Path=state["new"]
-    old:Path=state["old"]
-    if target.exists():
-        os.replace(target,old)
-    os.replace(new,target)
-    state["swapped"]=True
-
-
-def rollback_app_data(state:dict[str,Any])->None:
-    if not state.get("included"):
-        return
-    target:Path=state["target"]
-    old:Path=state["old"]
-    if state.get("swapped") and target.exists():
-        shutil.rmtree(target,ignore_errors=True)
-    if old.exists():
-        os.replace(old,target)
-    elif not state.get("had_target"):
-        shutil.rmtree(target,ignore_errors=True)
-
-
-def finalize_app_data(state:dict[str,Any])->None:
-    if not state.get("included"):
-        return
-    new:Path=state["new"]
-    old:Path=state["old"]
-    shutil.rmtree(new,ignore_errors=True)
-    shutil.rmtree(old,ignore_errors=True)
-
-
-def invalidate_restored_sessions()->int:
-    with db() as connection:
-        exists=connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='homeserver_member_sessions'"
-        ).fetchone()
-        if not exists:
-            return 0
-        count=int(connection.execute("SELECT COUNT(*) FROM homeserver_member_sessions").fetchone()[0])
-        connection.execute("DELETE FROM homeserver_member_sessions")
-    return count
 
 
 def prune_backups(items:list[dict[str,Any]],delete_callback,*,protect_name:str="")->dict[str,Any]:
