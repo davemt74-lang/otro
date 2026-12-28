@@ -446,6 +446,8 @@ class RuntimeController:
         if command not in {"restart", "shutdown", "apply_update"}:
             return False
         with self._command_lock:
+            if SUPERVISED_ATTEMPT and self._stop_scheduled:
+                return self.restart_requested if command == "restart" else self.shutdown_requested
             if command == "restart":
                 self.restart_requested = True
             elif command == "apply_update":
@@ -587,7 +589,7 @@ def main() -> None:
         if index+1>=len(sys.argv): raise SystemExit(2)
         certify(sys.argv[index+1])
         return
-    instance = SingleInstance(settings.data_dir)
+    instance = SingleInstance(settings.data_dir, supervised_worker=bool(SUPERVISED_ATTEMPT))
     acquired = instance.acquire()
     if not acquired:
         # Background/headless starts preserve the historical process-contract
@@ -641,6 +643,13 @@ def main() -> None:
             controller.run_tray()
         restart_requested = controller.restart_requested
         update_requested = controller.update_requested
+        if SUPERVISED_ATTEMPT and (restart_requested or controller.shutdown_requested):
+            try:
+                supervision.record_requested_exit(
+                    SUPERVISED_ATTEMPT, "restart" if restart_requested else "shutdown"
+                )
+            except (InventoryError, OSError, ValueError):
+                raise SystemExit(supervision.BLOCKED)
     finally:
         instance.release()
 

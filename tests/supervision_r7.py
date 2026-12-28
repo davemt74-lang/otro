@@ -76,8 +76,13 @@ def check_crash(command: list[str], data: Path, build: str, owner: str) -> None:
             assert (data / "security" / "owner-bootstrap.dat").read_bytes() == original
             print(f"PASS process kill to verified owner read {elapsed:.2f}s, exactly one confirmed record", flush=True)
             assert elapsed <= 30, "Process recovery target missed"
+            client.post("/api/v1/control/system/restart").raise_for_status()
+            restarted = ready(current["attempt"])
+            assert read("supervision.json")["failures"] == 1
             client.post("/api/v1/control/system/shutdown").raise_for_status()
             assert process.wait(timeout=60) == 0 and read("supervision.json")["state"] == "stopped"
+            stopped = read("supervised-writer.json")
+            assert stopped["attempt"] == restarted["attempt"] and stopped["requested_exit"] == "shutdown"
         finally:
             if process.poll() is None:
                 try:
@@ -109,6 +114,45 @@ def run() -> None:
         status = data / "runtime" / "supervision.json"
         assert subprocess.run([*command, "--supervised-worker", "--headless"], timeout=30).returncode == monitor.BLOCKED
         check_crash(command, data, runtime_build_id(), OWNER_CONTROL_TOKEN)
+
+        # An unrelated process exit of zero with a previous worker's valid
+        # stop receipt is still a crash. Sign-in during backoff must wait.
+        def try_sign_in(delay):
+            assert delay == 1
+            assert subprocess.run([*command, "--background"], timeout=30).returncode == monitor.BUSY
+
+        with patch.object(monitor, "_launch", side_effect=[0, monitor.BLOCKED]), \
+                patch.object(monitor, "time", wraps=time) as clock:
+            clock.sleep.side_effect = try_sign_in
+            assert monitor.supervise() == monitor.BLOCKED
+            clock.sleep.assert_called_once_with(1)
+            assert json.loads(status.read_text())["failures"] == 1
+
+        # A visible shortcut still opens the running worker rather than
+        # launching a new writer or replacing the running version.
+        from desktop import launcher
+        with monitor.SingleInstance(data, supervisor=True), \
+                patch.object(sys, "argv", ["HomeServer.exe"]), \
+                patch.object(launcher, "_wait_until_listening", return_value={
+                    "version": settings.version, "build_id": runtime_build_id()}), \
+                patch.object(launcher, "_open") as opened, \
+                patch.object(launcher, "_request_existing_shutdown") as stop:
+            launcher.main()
+            opened.assert_called_once()
+            stop.assert_not_called()
+
+        def repeated_restart(ticket):
+            writer = data / "runtime" / "supervised-writer.json"
+            writer.write_text(json.dumps({"attempt": ticket.partition(".")[0], "writer_pid": os.getpid()}))
+            monitor.record_requested_exit(ticket, "restart")
+            return monitor.RESTART
+
+        with patch.object(monitor, "_launch", side_effect=repeated_restart) as start:
+            assert monitor.supervise() == monitor.EXHAUSTED and start.call_count == monitor.REQUEST_LIMIT + 1
+            result = json.loads(status.read_text())
+            assert result["state"] == "stopped_after_restart_loop" and result["failures"] == 0
+        print("PASS sign-in during backoff, shortcut, exit receipts and separate restart cap", flush=True)
+
         key = settings.owner_secret_path
         old = key.read_bytes()
         key.unlink()

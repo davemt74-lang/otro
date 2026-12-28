@@ -664,7 +664,7 @@ def request_apply(package_id: int) -> dict[str, Any]:
     metadata = _validate_package(archive_path)
     if metadata["package_kind"] == "core_update":
         try:
-            component_packages.verify_runtimes(Path(sys.executable).resolve().parent, metadata["components"])
+            component_packages.verify_core_base(Path(sys.executable).resolve().parent, metadata["components"])
         except (ValueError, OSError) as exc:
             raise RolloutError(str(exc), 409) from exc
     apply_dir = _updates_root() / f"apply-{int(package_id)}"

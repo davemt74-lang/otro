@@ -19,6 +19,7 @@ from desktop.inventory import InventoryError, _inspect_entry, _json, _owned
 from desktop.single_instance import SingleInstance
 
 BUSY, BLOCKED, RESTART, LOCKED, EXHAUSTED = 23, 25, 26, 27, 28
+REQUEST_LIMIT, REQUEST_WINDOW_SECONDS = 5, 300
 TICKET = "HOMESERVER_SUPERVISED_ATTEMPT"
 UNLOCK = "Sign in as the original Windows owner and unlock the existing local key store."
 REVIEW = "Check the original installation, storage and recovery records in the local launcher."
@@ -121,6 +122,29 @@ def check_attempt(state: dict, ticket: str, *, records: bool = False) -> None:
     })
 
 
+def record_requested_exit(ticket: str, command: str) -> None:
+    """A deliberate request must match the writer that completed shutdown."""
+    from app.config import settings
+    from app.services.restore_io import write_json
+
+    path = settings.runtime_dir / "supervised-writer.json"
+    writer = _json(path)
+    if (writer.get("attempt") != ticket.partition(".")[0] or writer.get("writer_pid") != os.getpid()
+            or command not in ("restart", "shutdown")):
+        raise InventoryError(REVIEW)
+    write_json(path, {**writer, "requested_exit": command, "stopped_at": time.time()})
+
+
+def _requested_exit(root: Path, attempt: str, code: int) -> bool:
+    # Windows can terminate a process with exit code zero. Never infer an
+    # owner's intention from that code or a previous attempt's receipt.
+    if code not in (0, RESTART):
+        return False
+    writer = _json(root / "runtime" / "supervised-writer.json")
+    return (writer.get("attempt") == attempt
+            and writer.get("requested_exit") == ("shutdown" if code == 0 else "restart"))
+
+
 def _launch(ticket: str) -> int:
     command = [sys.executable]
     if not getattr(sys, "frozen", False):
@@ -143,6 +167,7 @@ def supervise() -> int:
         return BUSY
     expected = None
     failures = 0
+    requests: list[float] = []
     attempt = ""
     try:
         while True:
@@ -154,18 +179,28 @@ def supervise() -> int:
             _status(root, "starting", attempt, failures)
             started = time.monotonic()
             code = _launch(attempt + "." + expected)
-            if code in (0, BUSY, BLOCKED, LOCKED):
+            requested = _requested_exit(root, attempt, code)
+            if (code == 0 and requested) or code in (BUSY, BLOCKED, LOCKED):
                 reason = UNLOCK if code == LOCKED else REVIEW if code == BLOCKED else ""
                 _status(root, {0: "stopped", BUSY: "already_running", BLOCKED: "review",
                                LOCKED: "locked"}[code], attempt, failures, reason)
                 return code
-            if time.monotonic() - started >= 300:
+            now = time.monotonic()
+            if now - started >= 300:
                 failures = 0
+            if requested:
+                requests = [when for when in requests if now - when < REQUEST_WINDOW_SECONDS]
+                if len(requests) >= REQUEST_LIMIT:
+                    _status(root, "stopped_after_restart_loop", attempt, failures, REVIEW)
+                    return EXHAUSTED
+                requests.append(now)
+                _status(root, "restarting", attempt, failures)
+                continue
             failures += 1
             if failures >= 3:
                 _status(root, "stopped_after_failures", attempt, failures, REVIEW)
                 return EXHAUSTED
-            _status(root, "restarting" if code == RESTART else "crashed", attempt, failures)
+            _status(root, "crashed", attempt, failures)
             time.sleep(failures)
     except OwnerLocked:
         _status(root, "locked", attempt, failures, UNLOCK)
