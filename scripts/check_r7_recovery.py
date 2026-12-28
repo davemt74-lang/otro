@@ -17,7 +17,7 @@ CHECKS = (
     "homeserver_backup_protection_v410", "migrations", "single_instance",
     "shared_context_pairing_permissions", "vp3_account_pairing_v062", "connection_lifecycle",
     "remote_bridge_sqlite_recovery", "reconnect_reconciliation_v246", "installer_contract",
-    "installer_space_budget", "component_packages",
+    "installer_space_budget", "component_packages", "storage_eligibility_r7", "supervision_r7",
 )
 
 

@@ -35,7 +35,11 @@ async def lifespan(application: FastAPI):
     from .services.restore_runtime import guard_normal_start
     with writer_lease(serving=True):
         guard_normal_start()
+        if check := getattr(application.state, "before_supervised_jobs", None):
+            check()
         async with _running_services(application):
+            if start_bridge := getattr(application.state, "start_supervised_bridge", None):
+                start_bridge()
             yield
 
 

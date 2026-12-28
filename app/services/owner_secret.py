@@ -124,11 +124,25 @@ def _decode(payload: bytes) -> str:
 
 
 _RECOVERED_CORRUPT_SECRET = False
+_EXISTING_ONLY: bytes | None = None
+
+
+def require_existing_owner_secret(envelope: bytes) -> None:
+    """Supervised worker only. Never create, rotate or quarantine an owner key."""
+    global _EXISTING_ONLY
+    if _EXISTING_ONLY is not None and _EXISTING_ONLY != envelope:
+        raise ValueError("Owner store changed while starting.")
+    _decode(envelope)
+    _EXISTING_ONLY = envelope
 
 
 def load_or_create_owner_secret() -> str:
     global _RECOVERED_CORRUPT_SECRET
     path = settings.owner_secret_path
+    if _EXISTING_ONLY is not None:
+        if path.read_bytes() != _EXISTING_ONLY:
+            raise ValueError("Owner store changed while starting.")
+        return _decode(_EXISTING_ONLY)
     if path.is_file():
         try:
             return _decode(path.read_bytes())

@@ -21,6 +21,8 @@ from contextlib import closing
 from pathlib import Path
 from typing import Mapping
 
+from desktop.storage_qualification import WINDOWS_QUERY, assess_storage, volume_root
+
 
 class InventoryError(RuntimeError):
     """An ambiguous or unavailable installation may not start or be initialized."""
@@ -203,21 +205,17 @@ def _root(path: Path, details: bool) -> dict:
     return row
 
 
-def _windows_disks() -> list | None:
-    """Collect partition topology for review only. Never infer physical redundancy."""
+def _windows_disks() -> dict | None:
+    """Collect local provider evidence. No administrator rights or changes."""
     if os.name != "nt":
         return None
-    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    script = """
-    $ErrorActionPreference = 'Stop'
-    [Console]::OutputEncoding = [Text.Encoding]::UTF8
-    $rows = foreach ($d in Get-Disk) {
-      [PSCustomObject]@{Number=$d.Number; UniqueId=$d.UniqueId; Bus=[string]$d.BusType;
-        Boot=$d.IsBoot; System=$d.IsSystem; Size=$d.Size; Status=[string]$d.HealthStatus;
-        Paths=@(Get-Partition -DiskNumber $d.Number | ForEach-Object { $_.AccessPaths })}
-    }
-    ConvertTo-Json -Compress -InputObject @($rows)
-    """
+    import ctypes
+
+    system = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetSystemDirectoryW(system, len(system))
+    if not 0 < length < len(system):
+        return None
+    shell = Path(system.value) / "WindowsPowerShell/v1.0/powershell.exe"
     try:
         # Even with -NoProfile, Windows PowerShell can populate its module
         # cache below LOCALAPPDATA. Keep all helper state out of the inspected
@@ -228,18 +226,22 @@ def _windows_disks() -> list | None:
                        PSModuleAnalysisCachePath=str(Path(work) / "ModuleAnalysisCache"),
                        PSModulePath=str(shell.parent / "Modules"))
             response = subprocess.run(
-                [str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
+                [str(shell), "-NoProfile", "-NonInteractive", "-Command", WINDOWS_QUERY],
                 env=env, cwd=work, capture_output=True, timeout=12, check=True,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
-            return json.loads(response.stdout)
+            result = json.loads(response.stdout)
+            if isinstance(result, dict) and all(isinstance(result.get(k), list) for k in ("Disks", "Physical")):
+                return result
+            return None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
 
 def inspect_installation(*, platform_name: str | None = None, home: str | Path | None = None,
                          local_app_data: str | Path | None = None, environ: Mapping[str, str] | None = None,
-                         details: bool = True) -> dict:
+                         details: bool = True, backup_volume: str | None = None,
+                         recovery_volumes: tuple[str, ...] = ()) -> dict:
     """Inspect all candidate roots, including an explicit override, without writing."""
     env = os.environ if environ is None else environ
     windows = (platform_name or os.name) == "nt"
@@ -315,7 +317,13 @@ def inspect_installation(*, platform_name: str | None = None, home: str | Path |
             result["sqlite"] = {"version": sqlite3.sqlite_version,
                                 "source_id": db.execute("SELECT sqlite_source_id()").fetchone()[0],
                                 "compile_options": [r[0] for r in db.execute("PRAGMA compile_options")]}
-        result["windows_disks"] = _windows_disks()
+        topology = _windows_disks() if windows else None
+        result["windows_disks"] = topology["Disks"] if topology else None
+        result["windows_physical_disks"] = topology["Physical"] if topology else None
+        result["storage"] = assess_storage(
+            topology, result["data_dir"] if result["decision"] == "select" else None,
+            backup_volume=backup_volume, recovery_volumes=recovery_volumes,
+        )
         result["storage_qualification"] = "unverified"
         result["packaged"] = bool(getattr(sys, "frozen", False))
         if result["packaged"]:
@@ -327,8 +335,12 @@ def inspect_installation(*, platform_name: str | None = None, home: str | Path |
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="New external report file. Defaults to standard output.")
+    parser.add_argument("--backup-volume", type=volume_root, metavar="E:",
+                        help="Assess a proposed backup drive without changing the current destination.")
+    parser.add_argument("--recovery-volume", type=volume_root, action="append", default=[], metavar="F:",
+                        help="Drive holding an owner recovery kit. Repeat per copy. No secrets are read.")
     args = parser.parse_args(argv)
-    report = inspect_installation()
+    report = inspect_installation(backup_volume=args.backup_volume, recovery_volumes=tuple(args.recovery_volume))
     payload = json.dumps(report, indent=2, sort_keys=True)
     if args.output:
         destination = args.output.resolve()

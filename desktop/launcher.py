@@ -38,11 +38,31 @@ def _show_launch_error(message: str) -> None:
 
 
 BOOTSTRAP_STATE = None
+SUPERVISED_ATTEMPT = None
 if __name__ == "__main__":
+    if "--supervise" in sys.argv or "--supervised-worker" in sys.argv:
+        from desktop import supervision
+        try:
+            if sys.argv[1:] == ["--supervise"]:
+                code = supervision.supervise()
+                if code == supervision.LOCKED:
+                    print(supervision.UNLOCK, file=sys.stderr)
+                raise SystemExit(code)
+            if sys.argv[1:] != ["--supervised-worker", "--headless"]:
+                raise SystemExit(supervision.BLOCKED)
+            SUPERVISED_ATTEMPT = os.environ.pop(supervision.TICKET, "")
+            if not SUPERVISED_ATTEMPT:
+                raise SystemExit(supervision.BLOCKED)
+            BOOTSTRAP_STATE = prepare_data_directory(allow_new=False)
+            supervision.check_attempt(BOOTSTRAP_STATE, SUPERVISED_ATTEMPT)
+        except supervision.OwnerLocked:
+            raise SystemExit(supervision.LOCKED)
+        except (OSError, InventoryError, ValueError):
+            raise SystemExit(supervision.BLOCKED)
     if "--inventory" in sys.argv:
         from desktop.inventory import main as inventory_main
         raise SystemExit(inventory_main(sys.argv[sys.argv.index("--inventory") + 1:]))
-    if "--browser-self-test" not in sys.argv:
+    if not SUPERVISED_ATTEMPT and "--browser-self-test" not in sys.argv:
         try:
             BOOTSTRAP_STATE = prepare_data_directory(
                 allow_new=not any(arg in sys.argv for arg in ("--restart-child", "--replace-running", "--background"))
@@ -183,7 +203,8 @@ def _select_runtime_app():
     try:
         # Resolve both an interrupted restore and a pending request *before*
         # schema migration, index writes, service imports or any background work.
-        apply_pending_restore_for_startup()
+        if not SUPERVISED_ATTEMPT:
+            apply_pending_restore_for_startup()
         stage = "database runtime initialization"
         from app.database import initialize_database
         from app.services.knowledge import ensure_knowledge_index
@@ -192,14 +213,22 @@ def _select_runtime_app():
         from app.services.restore_runtime import guard_normal_start
         with writer_lease():
             guard_normal_start()
-            initialize_database()
-            ensure_knowledge_index()
+            if SUPERVISED_ATTEMPT:
+                # The monitored process may only resume a known generation.
+                # ASGI rechecks it before initialization under its lifetime lease.
+                supervision.check_attempt(BOOTSTRAP_STATE, SUPERVISED_ATTEMPT)
+            else:
+                initialize_database()
+                ensure_knowledge_index()
             from app.runtime import app as runtime_app
 
-            if BOOTSTRAP_STATE:
+            if BOOTSTRAP_STATE and not SUPERVISED_ATTEMPT:
                 record_started(BOOTSTRAP_STATE)
         return runtime_app, False, None
     except Exception as exc:
+        if SUPERVISED_ATTEMPT:
+            raise SystemExit(supervision.LOCKED if isinstance(exc, supervision.OwnerLocked)
+                             else supervision.BLOCKED) from exc
         from app.recovery import build_recovery_app
 
         reason = f"{type(exc).__name__}: {stage} failed"
@@ -412,6 +441,8 @@ class RuntimeController:
                 pass
 
     def handle_command(self, command: str) -> bool:
+        if SUPERVISED_ATTEMPT and command == "apply_update":
+            return False
         if command not in {"restart", "shutdown", "apply_update"}:
             return False
         with self._command_lock:
@@ -430,9 +461,20 @@ class RuntimeController:
 
     def run_headless(self) -> None:
         register_runtime_handler(self.handle_command)
-        self.start_remote_bridge()
+        if SUPERVISED_ATTEMPT:
+            from app.main import app
+
+            def before_jobs():
+                supervision.check_attempt(BOOTSTRAP_STATE, SUPERVISED_ATTEMPT, records=True)
+
+            app.state.before_supervised_jobs = before_jobs
+            app.state.start_supervised_bridge = self.start_remote_bridge
+        else:
+            self.start_remote_bridge()
         try:
             self.server.run()
+            if SUPERVISED_ATTEMPT and not self.server.started:
+                raise SystemExit(supervision.BLOCKED)
         finally:
             self.stop_remote_bridge()
             register_runtime_handler(None)
@@ -602,6 +644,13 @@ def main() -> None:
     finally:
         instance.release()
 
+    if SUPERVISED_ATTEMPT:
+        if update_requested:
+            # The approved executable must stay pinned across all retries.
+            raise SystemExit(supervision.BLOCKED)
+        if restart_requested:
+            raise SystemExit(supervision.RESTART)
+        return
     if update_requested:
         time.sleep(0.15)
         if not spawn_pending_update():

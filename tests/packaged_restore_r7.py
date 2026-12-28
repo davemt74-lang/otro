@@ -69,6 +69,10 @@ def verify(binary: Path, home: Path) -> None:
                     server.terminate()
         subprocess.run([sys.executable, fixture, "verify"], check=True, cwd=ROOT, timeout=60)
     print("PASS one restore decision, two packaged launches, independent record checks")
+    from supervision_r7 import check_crash
+    check_crash([str(binary)], data, digest, OWNER_CONTROL_TOKEN)
+    subprocess.run([sys.executable, fixture, "verify"], check=True, cwd=ROOT, timeout=60)
+    assert json.loads((data / "restore" / "last-commit.json").read_text(encoding="utf-8"))["operation_id"] == decision
 
 
 if __name__ == "__main__":
