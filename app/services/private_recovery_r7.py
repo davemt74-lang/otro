@@ -104,7 +104,7 @@ class MemberRecovery:
     a spare. The third (remote) Maximum member cannot be replaced locally.
     """
 
-    def __init__(self, store, *, eligible=None, clock=time.time, monotonic=time.monotonic):
+    def __init__(self, store, *, eligible=None, clock=time.time, monotonic=time.perf_counter):
         self.store = store
         self.eligible = eligible
         self.clock, self.monotonic = clock, monotonic
@@ -344,11 +344,13 @@ class MemberRecovery:
 
 
 def measure_essentials(job, *, verify_owner, authorized_view, knowledge_check,
-                       target_seconds, elapsed_before=0, now=time.time, timer=time.monotonic):
+                       target_seconds, elapsed_before=0, now=time.time, timer=time.perf_counter):
     """Measure an isolated restore against independently retained evidence.
 
     The host supplies current permission, deletion, inventory and receipt proof,
     plus a known-answer query. Only counts and timings leave the probe.
+    Use the high-resolution counter for reads that can finish within one
+    Windows clock tick. A stationary counter still cannot prove a rate.
     No interpolation to larger data sets or claim of write or player readiness.
     """
     _require(type(target_seconds) is int and target_seconds in (60,900,1800,3600)
