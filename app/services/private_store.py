@@ -235,7 +235,7 @@ class PrivateStore:
             yield db
 
     def _verified(self, db, receipt):
-        op = receipt["operation"]
+        op = receipt.get("slot", receipt["operation"])
         if self._get(db, "receipt/" + op) != _json(receipt):
             raise Unavailable("receipt_mismatch")
         raw = self._get(db, "value/" + op)
@@ -249,8 +249,9 @@ class PrivateStore:
             return
         # A partial attempt may have reached a member before the witness.
         # Only the previous confirmed view is eligible during reconciliation.
-        if (sequence == state["sequence"]+1 and
-                (operation == (state["intent"] or {}).get("operation") or operation in state["abandoned"])):
+        if (sequence == state["sequence"]+1 and isinstance(operation,str) and
+                (operation == (state["intent"] or {}).get("operation") or operation in state["abandoned"]
+                 or operation in state.get("held", {}))):
             return
         raise Unavailable("stale_witness_or_member")
 
@@ -271,11 +272,13 @@ class PrivateStore:
                 healthy = False
             return {k:state[k] for k in ("generation","permission","head","sequence","level","rehearsal")} | {
                 "write_available": healthy and not state["intent"] and not state["paused"],
-                "pending": bool(state["intent"]), "read_only": not healthy or state["paused"],
+                "pending": bool(state["intent"] or state.get("held")), "read_only": not healthy or state["paused"],
                 "zero_loss_certified": False, "backup_age_seconds": None,
             }
 
     def _authorize(self, state, request):
+        if state.get("recovery"):
+            raise Unavailable("recovery_in_progress")
         if state["paused"]:
             raise Refused("writes_paused")
         if request["generation"] != state["generation"] or request["permission"] != state["permission"]:
@@ -325,6 +328,13 @@ class PrivateStore:
             self._authorize(state, req)
             if op in state["abandoned"]:
                 raise Refused("cancelled_operation")
+            held = state.get("held", {}).get(op)
+            if held:
+                # The owner must provide the identical source again under the
+                # current authority. Never reuse unconfirmed staged bytes.
+                original = req | {"generation":held["generation"]}
+                if _digest(_json(original)) != held["digest"] or req["kind"] == "purchase":
+                    raise Refused("reconcile_original_operation")
             old = state["receipts"].get(op)
             if old:
                 if old["digest"] != digest:
@@ -371,19 +381,24 @@ class PrivateStore:
                            level=state["level"], vault=state["vault"], members=[m["marker"]["id"] for m in state["members"]],
                            status="rehearsal_verified" if state["rehearsal"] else "saved_locally")
             receipt["subject"] = current["subject"] if current else _subject(req)
+            slot = op
+            if held:
+                # An immutable, unconfirmed attempt can exist on a survivor.
+                # Retain it and address the newly authorized revision separately.
+                slot = receipt["slot"] = op + "/" + str(state["generation"])
             receipt["head"] = _digest(_json(receipt))
             for step, payload in (("value",raw), ("receipt",_json(receipt))):
                 for i, member in enumerate(state["members"]):
                     _boundary("before_"+step, i)
                     with self._member(member, write=True) as target:
                         self._check_cursor(target, state)
-                        self._put(target, step+"/"+op, payload)
+                        self._put(target, step+"/"+slot, payload)
                         if step == "receipt":
                             self._put(target, "cursor", _json([receipt["sequence"], receipt["head"], op]), mutable=True)
                     _boundary("after_"+step, i)
                 for member in state["members"]:
                     with self._member(member) as target:
-                        if self._get(target, step+"/"+op) != payload:
+                        if self._get(target, step+"/"+slot) != payload:
                             raise Unavailable("unverified_write")
             _boundary("before_witness", -1)
             for member in state["members"]:
@@ -400,12 +415,14 @@ class PrivateStore:
                     # Keep the last committed view. This operation cannot be
                     # reactivated by a new session or leave other work blocked.
                     state["abandoned"].append(op)
+                    state.get("held", {}).pop(op,None)
                     state["intent"] = None
                     self._put(db, "witness", _json(state), mutable=True)
                     return {"status":"pending","operation":op,"retain_source":True,
                             "reason":"authorization_changed"}
             state["sequence"], state["head"] = receipt["sequence"], receipt["head"]
             state["latest"][name] = state["receipts"][op] = receipt
+            state.get("held", {}).pop(op,None)
             state["intent"] = None
             self._put(db, "witness", _json(state), mutable=True)
         _boundary("after_witness", -1)
@@ -420,6 +437,16 @@ class PrivateStore:
         """Rotate a recovery writer. Old receipts never renew an old grant."""
         with _open(self.control,write=True) as db:
             state = self._state(db)
+            if state.get("recovery"):
+                if (revoke is None or expected_head is not None or _number(generation)!=state["generation"]):
+                    raise Refused("recovery_in_progress")
+                # Withdrawal takes effect even during a rebuild. Do not resume
+                # writes or let an earlier preview renew its authorization.
+                state["revoked"].append(_identifier(revoke))
+                state["generation"] += 1
+                state["permission"] += 1
+                self._put(db, "witness", _json(state), mutable=True)
+                return state["generation"]
             if _number(generation) != state["generation"] or type(pause) is not bool:
                 raise Refused("stale_authority")
             if expected_head is not None:
@@ -445,10 +472,12 @@ class PrivateStore:
                     or (receipt["expires_at"] is not None and (now is None or now >= receipt["expires_at"])))
 
     def _guard_view(self, state):
+        if state.get("recovery", {}).get("phase") == "restricted":
+            raise Unavailable("review_required")
         # Loss of one member can permit read-only use of another. A readable
         # but contradictory cursor could indicate rollback of the witness.
         # Never search for another, older view in that case.
-        for member in state["members"]:
+        for member in self._readable(state):
             try:
                 with self._member(member) as db:
                     self._check_cursor(db, state)
@@ -458,8 +487,13 @@ class PrivateStore:
                 if str(exc) == "stale_witness_or_member":
                     raise
 
+    @staticmethod
+    def _readable(state):
+        quarantine = state.get("recovery", {}).get("quarantined")
+        return [m for m in state["members"] if m["marker"]["id"] != quarantine]
+
     def _read(self, state, receipt):
-        for member in state["members"]:
+        for member in self._readable(state):
             try:
                 with self._member(member) as db:
                     self._check_cursor(db,state)

@@ -16,6 +16,7 @@ from typing import Any
 
 from ..config import settings
 from ..database import db
+from . import local_app_recovery as repair, restore_io
 from .local_app_catalog import CATALOG, CATALOG_VERSION
 
 LOCAL_APPS_VERSION = "v0.40"
@@ -62,9 +63,10 @@ def _lock_for(app_key: str) -> threading.Lock:
 
 def _apps_root() -> Path:
     root = settings.data_dir / "local-apps"
-    root.mkdir(parents=True, exist_ok=True)
-    (root / ".staging").mkdir(parents=True, exist_ok=True)
-    (root / ".rollback").mkdir(parents=True, exist_ok=True)
+    for path in (root, root / ".staging", root / ".rollback"):
+        path.mkdir(parents=True, exist_ok=True)
+        if not restore_io.present(path) or path.stat().st_dev != settings.data_dir.stat().st_dev:
+            raise LocalAppError("The managed application paths require local review.", 409)
     return root
 
 
@@ -226,19 +228,12 @@ def _installed_row(app_key: str):  # noqa: ANN201
 
 
 def _active_health(package: dict[str, Any]) -> tuple[bool, str | None]:
-    active = _apps_root() / package["key"]
-    manifest = active / "homeserver-app.json"
-    if not manifest.is_file():
-        return False, "Managed app manifest is missing. Reinstall this Local App."
-    try:
-        saved = json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return False, "Managed app manifest is unreadable. Reinstall this Local App."
-    if saved.get("app_key") != package["key"]:
-        return False, "Managed app identity does not match the catalog. Reinstall this Local App."
-    for required in package.get("required_paths", []):
-        if not _under(active, required).is_file():
-            return False, f"Managed app file is missing: {required}. Reinstall this Local App."
+    root = _apps_root()
+    key = package["key"]
+    if restore_io.present(repair.marker(root, key)):
+        return False, "A pending Local App replacement requires recovery."
+    if not repair.healthy(package, _installed_row(key), root / key):
+        return False, "Local App content is missing or changed. Repair this installation."
     return True, None
 
 
@@ -452,16 +447,28 @@ def install(app_key: str, *, update: bool = False) -> dict[str, Any]:
     if not lock.acquire(blocking=False):
         raise LocalAppError("An install operation is already running for this Local App.", 409)
 
-    root = _apps_root()
+    try:
+        root = _apps_root()
+        repair.settle(root, package)
+        return _install_locked(root, package, update)
+    except LocalAppError:
+        raise
+    except Exception as exc:
+        raise LocalAppError("Local App replacement requires review. Both versions were retained.", 409) from exc
+    finally:
+        lock.release()
+
+
+def _install_locked(root, package, update):
+    app_key = package["key"]
+    operation = uuid.uuid4().hex
     active = root / app_key
-    staging = root / ".staging" / f"{app_key}-{uuid.uuid4().hex}"
+    staging = root / ".staging" / f"{app_key}-{operation}"
     payload = staging / "payload"
-    rollback = root / ".rollback" / f"{app_key}-{uuid.uuid4().hex}"
+    rollback = root / ".rollback" / f"{app_key}-{operation}"
     previous_row = _installed_row(app_key)
     previous = dict(previous_row) if previous_row is not None else None
     previous_installed = previous if previous and previous.get("status") == "installed" else None
-    had_active = active.exists()
-    moved_previous = False
     operation_is_update = previous_installed is not None
     try:
         if previous_installed and previous_installed.get("installed_version") == package["version"]:
@@ -471,7 +478,7 @@ def install(app_key: str, *, update: bool = False) -> dict[str, Any]:
         if update and not previous_installed:
             raise LocalAppError("Local App is not installed; use Install first.", 409)
 
-        _set_operation_state(package, "updating" if operation_is_update else "installing")
+        repair.reserve(package, root)
         _log(
             "local_app.update.started" if operation_is_update else "local_app.install.started",
             app_key,
@@ -506,57 +513,56 @@ def install(app_key: str, *, update: bool = False) -> dict[str, Any]:
             "capabilities": package.get("capabilities") or [],
             "artifacts": manifest,
         }
-        (payload / "homeserver-app.json").write_text(
-            json.dumps(install_manifest, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-
-        if active.exists():
-            os.replace(active, rollback)
-            moved_previous = True
-        os.replace(payload, active)
-        _record_success(package, manifest)
-        shutil.rmtree(rollback, ignore_errors=True)
-        _log(
-            "local_app.updated" if operation_is_update else "local_app.installed",
-            app_key,
-            {"version": package["version"], "artifact_count": len(manifest)},
-        )
-        return {"changed": True, "package": _public_package(package, _installed_row(app_key))}
-    except LocalAppError as exc:
-        if moved_previous and rollback.exists():
-            shutil.rmtree(active, ignore_errors=True)
-            os.replace(rollback, active)
-        if previous_installed:
-            _restore_row(previous_installed, str(exc))
+        sample = repair.sample(package, payload)
+        # Bind even two installations of identical bytes to different commits.
+        install_manifest.update(operation=operation, sample=sample)
+        restore_io.write_json(payload / "homeserver-app.json", install_manifest)
+        candidate = restore_io.digest(payload, flush=True)
+        repair.prepare(root, package, operation, previous, candidate)
+        _set_operation_state(package, "updating" if operation_is_update else "installing")
+        if restore_io.present(active):
+            restore_io.move(active, rollback)
+        repair.boundary("retained")
+        restore_io.move(payload, active)
+        repair.boundary("activated")
+        if restore_io.digest(active) != candidate:
+            raise LocalAppError("Replacement inventory changed.", 409)
+        _record_success(package, [*manifest, {"tree_sha256": candidate, "sample": sample}])
+        repair.boundary("committed")
+    except Exception as exc:
+        message = str(exc) if isinstance(exc, LocalAppError) else "The staged replacement could not be verified."
+        journal = repair.marker(root, app_key)
+        if restore_io.present(journal):
+            committed = repair.settle(root, package)
         else:
-            _record_failure(package, str(exc))
-        _log(
-            "local_app.update.failed" if operation_is_update else "local_app.install.failed",
-            app_key,
-            {"error": str(exc)[:_ERROR_LIMIT]},
-        )
-        raise
-    except Exception as exc:  # fail closed and keep a previous good installation intact
-        if moved_previous and rollback.exists():
-            shutil.rmtree(active, ignore_errors=True)
-            os.replace(rollback, active)
-        message = f"Local App installation failed safely: {exc}"
-        if previous_installed:
-            _restore_row(previous_installed, message)
-        else:
-            _record_failure(package, message)
-        _log(
-            "local_app.update.failed" if operation_is_update else "local_app.install.failed",
-            app_key,
-            {"error": message[:_ERROR_LIMIT]},
-        )
-        raise LocalAppError(message, 500) from exc
+            committed = False
+            if previous_installed:
+                _restore_row(previous_installed, message)
+            elif not (isinstance(exc, LocalAppError) and exc.status_code == 409):
+                _record_failure(package, message)
+        if not committed:
+            try:
+                _log("local_app.update.failed" if operation_is_update else "local_app.install.failed",
+                     app_key, {"error": message[:_ERROR_LIMIT]})
+            except Exception:
+                pass
+            if isinstance(exc, LocalAppError):
+                raise
+            raise LocalAppError(message, 500) from exc
+    else:
+        repair.settle(root, package)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
-        if not had_active and rollback.exists():
-            shutil.rmtree(rollback, ignore_errors=True)
-        lock.release()
+        if not restore_io.present(repair.marker(root, app_key)):
+            shutil.rmtree(staging, ignore_errors=True)
+
+    result = {"changed": True, "package": _public_package(package, _installed_row(app_key))}
+    # Terminal reporting must never initiate rollback of a committed tree.
+    try:
+        _log("local_app.updated" if operation_is_update else "local_app.installed", app_key,
+             {"version": package["version"], "artifact_count": len(manifest)})
+    except Exception:
+        result["report_pending"] = True
+    return result
 
 
 def uninstall(app_key: str) -> dict[str, Any]:
@@ -571,6 +577,8 @@ def uninstall(app_key: str) -> dict[str, Any]:
         raise LocalAppError("An install operation is already running for this Local App.", 409)
     try:
         root = _apps_root().resolve()
+        if restore_io.present(repair.marker(root, app_key)):
+            raise LocalAppError("Finish recovery before removing this app.", 409)
         active = (root / app_key).resolve()
         if active.parent != root:
             raise LocalAppError("Refusing to remove a path outside the Local Apps directory.", 500)

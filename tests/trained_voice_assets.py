@@ -1,4 +1,5 @@
 """Owner-only fixed assets through the existing hash-pinned optional app catalog."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,10 +33,22 @@ with tempfile.TemporaryDirectory(prefix='trained-voice-assets-') as folder:
         with patch('shutil.disk_usage',return_value=SimpleNamespace(free=1)),patch.object(local_apps,'install') as install:
             check(client.post('/api/v1/control/voice/profile-model/install',headers={'X-Requested-With':'XMLHttpRequest'}).status_code==409 and not install.called,'low disk space is reported before any model download starts')
         check(client.get(url+'config.json').status_code==409,'missing component produces an actionable install response')
+        # Bare files with no installed receipt must not be treated as approved.
         root=local_apps._apps_root()/'voice-speaker-wavlm';root.mkdir()
         (root/'homeserver-app.json').write_text(json.dumps({'app_key':'voice-speaker-wavlm'}))
-        for target in package['required_paths']:
-            path=root/target;path.parent.mkdir(exist_ok=True,parents=True);path.write_bytes(b'fixture')
+        payloads={'config.json':b'{}','preprocessor_config.json':b'{"sampling_rate":16000}',
+                  'runtime/ort-wasm-simd-threaded.jsep.wasm':b'\0asm\x01\0\0\0'}
+        for item in package['artifacts']:
+            body=payloads.get(item['target'],b'fixture')
+            path=root/item['target'];path.parent.mkdir(exist_ok=True,parents=True);path.write_bytes(body)
+            item.update(size_bytes=len(body),sha256=hashlib.sha256(body).hexdigest())
+        check(client.get(url+'config.json').status_code==409,'uncommitted model assets remain blocked')
+        def fetch(item,path):
+            path.parent.mkdir(exist_ok=True,parents=True)
+            path.write_bytes(payloads.get(item['target'],b'fixture'))
+            return {k:item[k] for k in ('name','size_bytes','sha256')}
+        with patch.object(local_apps,'_download',side_effect=fetch):
+            local_apps.install(package['key'])
         check(client.get(url+'config.json').status_code==200,'installed fixed model asset uses the owner gateway')
         check(client.get(url+'runtime/transformers.min.js').headers['content-type'].startswith('text/javascript'),'installed runtime has the correct module MIME type')
         check(client.get(url+'runtime/ort-wasm-simd-threaded.jsep.wasm').headers['content-type']=='application/wasm','installed WASM has the correct streaming MIME type')

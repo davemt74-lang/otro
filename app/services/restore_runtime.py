@@ -145,6 +145,8 @@ def guard_normal_start() -> None:
             if present(settings.restore_dir / name):
                 raise BackupError("Complete recovery in the launcher before starting services.")
     _no_unresolved_data()
+    from .upgrade_recovery_r7 import guard_upgrade
+    guard_upgrade()
 
 
 def _verify_db(path: Path, files: Path) -> int:
@@ -408,6 +410,9 @@ def _check_pending() -> dict:
 
 
 def _startup() -> dict[str, Any] | None:
+    if present(settings.runtime_dir / "updates/pending-update.json") and (
+            present(settings.restore_dir / ACTIVE) or present(settings.pending_restore_dir)):
+        raise BackupError("Resolve the pending software update before replacing records.", 409)
     backups._require_directory(settings.restore_dir, optional=True)
     if present(settings.restore_dir / ACTIVE):
         return _recover(_active())

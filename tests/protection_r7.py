@@ -106,6 +106,18 @@ class Dashboard(unittest.TestCase):
         with patch.object(protection.time,"time",return_value=expiry):
             self.assertIsNone(protection.local_summary()["preview"])
 
+    def test_checkpoint_gap_and_bad_clock(self):
+        self.assertEqual(protection.local_summary()["uncovered"],0)
+        self.insert("later","save2")
+        self.assertEqual(protection.local_summary()["uncovered"],1)
+        self.assertNotIn("uncovered",protection.remote_summary())
+        self.assertEqual(self.command("backup")["uncovered"],0)
+        seen=protection.local_summary()["checked_at"]
+        with patch.object(protection.time,"time",return_value=seen+10):
+            self.worker.poll()
+            self.assertIsNone(protection.local_summary()["backup_age_seconds"])
+        self.assertIsNone(protection.local_summary()["backup_age_seconds"])
+
     def test_remote_projection_omits_private_data_and_authority(self):
         self.command("preview")
         view=protection.remote_summary()

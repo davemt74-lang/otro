@@ -10,7 +10,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
 import re
 import threading
 from datetime import datetime, timezone
@@ -20,6 +19,8 @@ from typing import Any
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from .private_media_policy import private_media_path
+from . import verified_transfer_r7 as transfers
 from .workspace_sync_fields_r7 import CLOUD_FIELDS, HOME_FIELDS, KNOWLEDGE_KINDS, NESTED_FIELDS
 
 from ..config import settings as app_settings
@@ -30,7 +31,7 @@ from .remote_identity import load_or_create_remote_identity
 CONTRACT = 'vp3.workspace-sync.v1'
 PUSH_FORMAT = 'vp3.workspace-sealed.v2'
 CHUNK_BYTES = 65536
-ASSET_CHUNK_BYTES = 1048576
+ASSET_CHUNK_BYTES = transfers.BLOCK
 MAX_BYTES = 64 * 1024 * 1024
 DATASETS = ('profile','contacts','crm','knowledge','transcriptions','calendar','schedules','meetings',
             'products','orders','agents','chats','notifications','music','workspace_other','artist_workspace')
@@ -331,11 +332,11 @@ def _validate_snapshot(raw: bytes, dataset: str, revision: str) -> dict:
             raise WorkspaceSyncError('Duplicate workspace record.')
         seen[key]=row
         for name,value in row['data'].items():
-            if isinstance(value,(list,dict)) or (name.endswith('_path') and re.search(r'\.vp3(?:$|[?#])',str(value),re.I)):
+            if isinstance(value,(list,dict)) or (name.endswith('_path') and private_media_path(value)):
                 raise WorkspaceSyncError('Invalid workspace field.')
             if name.endswith('_json'):
                 _check_json_field(row['table'],name,value)
-        if row['table']=='knowledge_items' and str(row['data'].get('file_type','')).lower() in ('coding_canvas','private_transcript','face','grant','receipt','vp3'):
+        if row['table']=='knowledge_items' and str(row['data'].get('file_type','')).lower() in ('coding_canvas','private_transcript','face','grant','receipt','vp3','vp3b'):
             raise WorkspaceSyncError('Unsupported knowledge source.')
     if not isinstance(data.get('files',[]),list):
         raise WorkspaceSyncError('Invalid attachment manifest.')
@@ -343,7 +344,7 @@ def _validate_snapshot(raw: bytes, dataset: str, revision: str) -> dict:
         fields={'asset_id','record_key','field','name','path','sha256','size_bytes','modified_at'}
         if (not isinstance(asset,dict) or asset.keys()-fields or any(isinstance(v,(list,dict)) for v in asset.values())
                 or asset.get('record_key') not in seen or not isinstance(asset.get('name'),str)
-                or re.search(r'\.vp3(?:$|[?#])',asset['name'],re.I) or not isinstance(asset.get('field'),str)
+                or private_media_path(asset['name']) or not isinstance(asset.get('field'),str)
                 or not re.fullmatch('[0-9a-f]{64}',str(asset.get('asset_id'))) or not re.fullmatch('[0-9a-f]{64}',str(asset.get('sha256')))
                 or type(asset.get('size_bytes')) is not int or not 0<=asset['size_bytes']<=4*1024**3):
             raise WorkspaceSyncError('Invalid workspace file.')
@@ -381,43 +382,41 @@ def _download_assets(client: httpx.Client, session: dict, dataset: str, raw: byt
     files=payload.get('files',[])
     if not isinstance(files,list):
         raise WorkspaceSyncError('Invalid attachment manifest.')
-    directory=asset_dir();directory.mkdir(parents=True,exist_ok=True)
+    if not files:
+        return
+    directory=asset_dir()
+    directory.mkdir(parents=True,exist_ok=True)
+    owner=settings()['peer_id']
+    recipient=load_or_create_remote_identity()['device_id']
+    authority=_authority_hash()
+    session_hash=hashlib.sha256(session['session_token'].encode()).hexdigest()
+    stage_key=hashlib.sha256(b"vp3.workspace.resume.v1\0"+session['session_token'].encode()).digest()
+
+    def current():
+        state=settings()
+        return (_binding_active(session) and state['peer_id']==owner and state['session_hash']==session_hash
+                and _authority_hash()==authority and load_or_create_remote_identity()['device_id']==recipient)
+
     for asset in files:
-        if not isinstance(asset,dict) or not isinstance(asset.get('sha256'),str) or not re.fullmatch('[a-f0-9]{64}',asset['sha256']) or not isinstance(asset.get('asset_id'),str) or not re.fullmatch('[a-f0-9]{64}',asset['asset_id']) or type(asset.get('size_bytes')) is not int or not 0<=asset['size_bytes']<=4*1024**3:
-            raise WorkspaceSyncError('Invalid attachment identity.')
-        target=directory / asset['sha256']
-        size=asset['size_bytes']
-        if target.is_file() and target.stat().st_size==size:
-            stat=target.stat();identity=(stat.st_size,stat.st_mtime_ns)
-            if _ASSET_VERIFIED.get(asset['sha256'])==identity:
-                continue
-            with target.open('rb') as handle:
-                if hashlib.file_digest(handle,'sha256').hexdigest()==asset['sha256']:
-                    _ASSET_VERIFIED[asset['sha256']]=identity
-                    continue
-        descriptor,staged=tempfile.mkstemp(prefix='transfer-',dir=directory)
-        digest=hashlib.sha256()
-        try:
-            with os.fdopen(descriptor,'wb') as handle:
-                for offset in range(0,size,ASSET_CHUNK_BYTES) if size else [0]:
-                    result=_request(client,session,{'action':'asset','dataset':dataset,'revision':revision,'asset_id':asset['asset_id'],'offset':offset})
-                    if result.get('asset_id')!=asset['asset_id'] or result.get('sha256')!=asset['sha256'] or result.get('revision')!=revision or result.get('offset')!=offset or result.get('total_bytes')!=size:
-                        raise WorkspaceSyncError('Attachment transfer identity changed.')
-                    try:chunk=base64.b64decode(result['chunk'],validate=True)
-                    except (ValueError,TypeError,KeyError) as exc:raise WorkspaceSyncError('Invalid attachment chunk.') from exc
-                    if len(chunk)!=min(ASSET_CHUNK_BYTES,size-offset):
-                        raise WorkspaceSyncError('Attachment chunk size mismatch.')
-                    handle.write(chunk);digest.update(chunk)
-                handle.flush();os.fsync(handle.fileno())
-            if digest.hexdigest()!=asset['sha256']:
-                raise WorkspaceSyncError('Attachment checksum mismatch; previous file preserved.')
-            with SESSION_LOCK:
-                if not _binding_active(session):
-                    raise WorkspaceSyncError('Pairing changed before attachment commit.')
-                os.replace(staged,target)
-                stat=target.stat();_ASSET_VERIFIED[asset['sha256']]=(stat.st_size,stat.st_mtime_ns)
-        finally:
-            Path(staged).unlink(missing_ok=True)
+        offer=transfers.Copy(owner,recipient,dataset+':'+asset['asset_id'],revision,
+                             authority,asset['sha256'],asset['size_bytes'])
+
+        def fetch(offset):
+            result=_request(client,session,{'action':'asset','dataset':dataset,'revision':revision,
+                                            'asset_id':asset['asset_id'],'offset':offset})
+            if (result.get('asset_id')!=asset['asset_id'] or result.get('sha256')!=offer.digest
+                    or result.get('revision')!=revision or type(result.get('offset')) is not int
+                    or type(result.get('total_bytes')) is not int or result['offset']!=offset
+                    or result['total_bytes']!=offer.length):
+                raise WorkspaceSyncError('Attachment transfer identity changed.')
+            try:
+                return base64.b64decode(result['chunk'],validate=True)
+            except (ValueError,TypeError,KeyError) as exc:
+                raise WorkspaceSyncError('Invalid attachment chunk.') from exc
+
+        # A successful file transfer cannot authorize a workspace publish.
+        # The caller rechecks the same session and expected replica revision.
+        transfers.save_copy(directory,offer,fetch,current,SESSION_LOCK,stage_key=stage_key)
 
 
 def asset(sha256: str) -> tuple[Path,str]:
@@ -433,7 +432,7 @@ def asset(sha256: str) -> tuple[Path,str]:
         for item in _validate_snapshot(row['body_json'].encode(),row['dataset'],row['revision']).get('files',[]):
             if item.get('sha256')==sha256:
                 path=asset_dir()/sha256
-                if path.is_file():
+                if transfers.verified(path,sha256,item["size_bytes"]):
                     return path,Path(item.get('name') or 'attachment').name
     raise WorkspaceSyncError('Attachment unavailable.')
 

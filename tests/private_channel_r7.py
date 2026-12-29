@@ -242,6 +242,30 @@ class ChannelTests(Fixtures):
         self.offset=0
         self.assertRaises(Locked,self.policy.check,leases[1])
 
+    def test_disconnect_keeps_local_audio_until_listener_switch(self):
+        target=replace(OUTPUT,session="second-session",listener="second")
+        self.policy.controller_lost(self.grant)
+        self.denied()
+        active=self.issue()
+        self.policy.controller_lost(self.grant)
+        self.policy.check(active,"playback.control")
+        with self.connect() as (c,_):
+            self.ok=False
+            self.assertRaises(Locked,c.exchange,"playback.control",CMD)
+        self.ok=True
+        self.policy.reset()
+        self.assertEqual(self.policy._output,OUTPUT)
+        self.assertFalse(self.played)
+        approved=self.issue()
+        self.assertRaises(Locked,self.policy.change_listener,target,stop_and_lock=lambda _:False)
+        self.assertRaises(Locked,self.policy.check,approved)
+        self.assertRaises(Locked,self.policy.select_output,target)
+        stopped=[]
+        self.policy.change_listener(target,stop_and_lock=lambda prior:stopped.append(prior) is None)
+        self.assertEqual(stopped,[OUTPUT])
+        self.assertRaises(Locked,self.issue)
+        self.assertEqual(self.policy._output,target)
+
     def test_expiry_replay_and_listener_switch(self):
         with self.connect() as (c,_):
             self.assertTrue(c.exchange("playback.control",CMD)["accepted"])

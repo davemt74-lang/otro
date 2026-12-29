@@ -40,12 +40,16 @@ async def lifespan(application: FastAPI):
         async with _running_services(application):
             if start_bridge := getattr(application.state, "start_supervised_bridge", None):
                 start_bridge()
+            from .services.upgrade_recovery_r7 import confirm_start
+            confirm_start()
             yield
 
 
 @asynccontextmanager
 async def _running_services(_: FastAPI):
     initialize_database()
+    from .services import local_app_recovery
+    local_app_recovery.recover()
     from .services import homeserver_app_prebuilt
     homeserver_app_prebuilt.ensure_defaults()
     from .services import agent_mission_runtime

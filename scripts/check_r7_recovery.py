@@ -22,6 +22,8 @@ CHECKS = (
     "private_store_r7", "private_owner_r7", "private_history_r7", "private_history_snapshot_r7",
     "private_incidents_r7", "private_relay_r7", "private_channel_r7", "protection_r7", "protection_worker_r7",
     "private_purchases_r7", "private_checkpoints_r7", "workspace_sync_r7",
+    "private_recovery_r7", "music_recovery_r7", "verified_transfer_r7",
+    "upgrade_recovery_r7", "scheduling_receipts_r7", "workspace_sync_v1",
 )
 
 

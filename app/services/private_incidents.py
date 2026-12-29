@@ -126,3 +126,30 @@ def owner_history() -> list[dict]:
             return []
         return data["history"] + [{k: v for k, v in item.items() if k != "seen"}
                                   for item in data["current"].values() if "incident" in item]
+
+
+def storage_transition(store, db, state):
+    """Attach one content-free status to the same durable member transition.
+
+    Never carry endpoint deliveries across a writer change. The recovery ID
+    itself comes from the current local witness, never from an imported kit.
+    """
+    source=state.get("recovery") or state["recovery_history"][-1]
+    phase=source["phase"]
+    status=("verified" if phase=="verified" else
+            "repairing" if phase in ("staged","rebuilding","committed") else "degraded")
+    authority=[state[k] for k in ("vault","generation","permission")]
+    data=None
+    if db.execute("SELECT 1 FROM sealed WHERE slot=?",(_SLOT,)).fetchone():
+        data=json.loads(store._get(db,_SLOT))
+    if not data or data["authority"]!=authority:
+        data={"authority":authority,"current":{},"history":[]}
+    old=data["current"].get("storage",{})
+    if old.get("incident")==source["incident"] and old["state"]==status:
+        return
+    if "incident" in old:
+        data["history"].append({k:v for k,v in old.items() if k!="seen"})
+        del data["history"][:-_HISTORY]
+    data["current"]["storage"]=dict(state=status,incident=source["incident"],
+          revision=source["revision"],seen=old.get("seen",0)+1,deliveries={})
+    store._put(db,_SLOT,storage._json(data),mutable=True)

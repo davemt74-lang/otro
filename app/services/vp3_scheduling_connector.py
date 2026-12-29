@@ -178,6 +178,50 @@ def request(operation: str, arguments: dict[str, Any] | None = None, *, idempote
     payload = {"operation": op, "arguments": dict(arguments or {})}
     if key:
         payload["idempotency_key"] = key
+    if op not in _WRITE_OPERATIONS:
+        return _post(endpoint, token, payload)
+
+    def still_allowed() -> bool:
+        try:
+            return _load() == data and _pairing_binding_active(str(data.get("pairing_token_hash") or ""))
+        except VP3SchedulingConnectorError:
+            return False
+
+    # Once a POST might have left this host, the only automated follow-up
+    # permitted is an authenticated, read-only receipt query on the same grant.
+    hold = "Scheduling result unknown. Check the original booking before taking another action."
+    try:
+        result = _post(endpoint, token, payload)
+        if not _valid_receipt(result):
+            raise VP3SchedulingConnectorError(hold, 502)
+    except VP3SchedulingConnectorError as exc:
+        if exc.status_code < 500:
+            raise
+        if not still_allowed():
+            raise VP3SchedulingConnectorError(hold, 409) from None
+        try:
+            lookup = _post(endpoint, token, {
+                "operation": "receipt.lookup",
+                "arguments": {"operation": op, "arguments": payload["arguments"]},
+                "idempotency_key": key,
+            })
+        except VP3SchedulingConnectorError:
+            raise VP3SchedulingConnectorError(hold, 409) from None
+        result = lookup.get("receipt")
+        if lookup.get("state") != "confirmed" or not _valid_receipt(result):
+            raise VP3SchedulingConnectorError(hold, 409)
+    if not still_allowed():
+        raise VP3SchedulingConnectorError(hold, 409)
+    return result
+
+
+def _valid_receipt(value: Any) -> bool:
+    booking = value.get("booking") if isinstance(value, dict) else None
+    ident = booking.get("booking_id") if isinstance(booking, dict) else None
+    return type(ident) is int and ident > 0
+
+
+def _post(endpoint: str, token: str, payload: dict[str, Any]) -> dict[str, Any]:
     try:
         with httpx.Client(timeout=30.0, follow_redirects=False, trust_env=True) as client:
             response = client.post(

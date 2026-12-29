@@ -47,6 +47,38 @@ def _database_error_details(exc: sqlite3.OperationalError) -> dict[str, Any]:
 
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_LEGACY_REQUEST = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+_DECISIONS = {"action.approve", "action.deny"}
+_DECISION_TTL_SECONDS = 120
+
+
+def _stamp_decisions(batch: list) -> None:
+    # An accepted poll can live across a storage retry or an entire earlier
+    # batch. Keep a process-local deadline that a wall-clock rollback cannot
+    # extend. Never accept a deadline calculated by another process.
+    for message in batch:
+        if not isinstance(message, dict) or str(message.get("operation", "")).strip().lower() not in _DECISIONS:
+            continue
+        message.pop("_decision_deadline", None)
+        expires = message.get("expires_at")
+        if type(expires) is int and 0 < expires < 253402300800:
+            remaining = expires - time.time()
+            if 0 < remaining <= _DECISION_TTL_SECONDS:
+                message["_decision_deadline"] = time.monotonic() + remaining
+
+
+def _require_fresh_decision(message: dict) -> None:
+    # Earlier Cloud releases used random UUIDv4 request IDs and no envelope
+    # deadline. A new decision must never fall back to that legacy contract.
+    if "expires_at" not in message and _LEGACY_REQUEST.fullmatch(str(message.get("request_id", ""))):
+        return
+    deadline = message.get("_decision_deadline")
+    expires = message.get("expires_at")
+    if not (type(deadline) is float and type(expires) is int
+            and 0 < expires - time.time() <= _DECISION_TTL_SECONDS and time.monotonic() < deadline):
+        raise RemoteBridgeError("Approval deadline expired or unverified. Check the original request.")
+
+
 _TOOL_KEY = re.compile(r"^[a-z0-9._-]{1,80}$")
 _OPAQUE_ID = re.compile(r"^[A-Za-z0-9_-]{8,160}$")
 _EVENT_TYPE = re.compile(r"^[A-Za-z0-9._:-]{1,160}$")
@@ -1682,6 +1714,8 @@ class RemoteBridgeWorker:
                         with SESSION_LOCK:
                             if self._stop.is_set() or _RELOAD_EVENT.is_set() or not https_session_matches(token):
                                 return
+                            if operation.strip().lower() in _DECISIONS:
+                                _require_fresh_decision(message)
                             result = dispatch_remote_request(
                                 operation,
                                 message.get("payload") if isinstance(message.get("payload"), dict) else {},
@@ -1801,6 +1835,7 @@ class RemoteBridgeWorker:
             json={
                 "version": settings.version,
                 "capabilities": capabilities,
+                "approval_deadline_r7": True,
                 "results": pending_results,
             },
         )
@@ -1835,6 +1870,8 @@ class RemoteBridgeWorker:
         if not isinstance(data, dict) or not data.get("ok"):
             raise RemoteBridgeError("VP3 HTTPS relay rejected the exchange.")
 
+        if isinstance(data.get("requests"), list):
+            _stamp_decisions(data["requests"])
         # A successful validated exchange acknowledges previous receipts.
         pending_results.clear()
         self._https_pending_exchange = data

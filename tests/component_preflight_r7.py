@@ -82,13 +82,15 @@ class WindowsBase(unittest.TestCase):
             archive = self.root.parent / "update.zip"
             archive.write_bytes(b"fixture")
             approved = {"status": "approved", "package_sha256": components.digest(archive)}
-            candidate = {"package_kind": "core_update", "components": self.catalog}
+            candidate = {"package_kind": "core_update", "components": self.catalog,
+                         "current_schema_version":api.backups._supported_schema_version()}
             (self.media / "ffprobe.exe").unlink()
             with (patch.object(api, "get_package", return_value=approved),
                   patch.object(api, "os", name="nt") as host,
                   patch.object(sys, "frozen", True, create=True),
                   patch.object(sys, "executable", str(self.root / "HomeServer.exe")),
                   patch.object(api, "runtime_control_available", return_value=True),
+                  patch.object(api, "_pending_update_path",return_value=self.root.parent/"pending-update.json"),
                   patch.object(api, "_package_archive_path", return_value=archive),
                   patch.object(api, "_validate_package", return_value=candidate),
                   patch.object(api, "_updates_root") as updates,

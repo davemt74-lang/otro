@@ -18,7 +18,8 @@ def report(result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("initialize", "once", "watch", "status", "verify"))
+    parser.add_argument("action", choices=("initialize", "once", "watch", "status", "verify",
+                                           "monitor-members", "preview-member"))
     parser.add_argument("history", type=Path, help="Dedicated independent local history directory")
     parser.add_argument("kits", type=Path, help="Separate owner-held directory for encrypted kits")
     args = parser.parse_args()
@@ -41,7 +42,16 @@ def main():
             store = _local()
             if not store:
                 raise RuntimeError
-            if args.action == "watch":
+            if args.action in ("monitor-members","preview-member"):
+                from app.services.private_recovery_r7 import MemberRecovery
+                # This operator surface has no device qualification authority.
+                # It can fence a missing member but can never approve a disk.
+                service=MemberRecovery(store)
+                if args.action=="preview-member":
+                    report(service.preview(job))
+                else:
+                    service.watch(stop=threading.Event(),report=report,job=job)
+            elif args.action == "watch":
                 from app.services.protection_r7 import OwnerWatch
                 OwnerWatch(job, store, source=settings.data_dir).watch(stop=threading.Event(), report=report)
             else:

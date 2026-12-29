@@ -16,6 +16,7 @@ import time
 
 from . import private_store as storage
 from .private_history import HistoryError, _stat
+from .private_checkpoints import verify_order
 
 _SLOT = "dashboard-r7"
 LIFETIME = 20
@@ -77,7 +78,7 @@ def _summary():
             box = _mail(store, db, state)
             ready = not state["paused"] and not state["intent"]
             copies = 0
-            for member in state["members"]:
+            for member in store._readable(state):
                 try:
                     with store._member(member) as replica:
                         store._check_cursor(replica, state)
@@ -91,7 +92,17 @@ def _summary():
             level = state["level"]
             view.update(state="unprotected" if ready and level=="local" else "verification_required",
                         level=level, copies=copies, required=storage.LEVELS[level],
-                        pending=bool(state["intent"]))
+                        pending=bool(state["intent"] or state.get("held")))
+            recovery = state.get("recovery") or (state.get("recovery_history") or [{}])[-1]
+            if recovery:
+                local["repair"]={k:recovery.get(k) for k in ("phase","copied","essential_ms","writes_ms","rebuild_ms")}
+                local["repair"]["records"]=len(state["latest"])
+                if state.get("recovery") and recovery["phase"] in ("rebuilding","committed","staged"):
+                    view["state"]="rebuilding"
+            coverage=state.get("coverage")
+            if coverage:
+                local.update(uncovered=state["sequence"]-coverage["source"],
+                             missed_windows=coverage["gaps"],last_point=coverage["destination"])
             active = _active(box, now)
             local["worker"] = "unavailable"
             if active:
@@ -105,7 +116,8 @@ def _summary():
                 evidence = box.get("evidence", {})
                 local["completed"] = evidence.get("completed")
                 covered = evidence.get("covered_at")
-                if covered is not None and covered <= evidence["last_backup"] <= evidence["verified_at"] <= now:
+                if (covered is not None and box.get("clock_ok",False)
+                        and covered <= evidence["last_backup"] <= evidence["verified_at"] <= now):
                     local.update({k:evidence[k] for k in ("last_backup","covered_at","verified_at","verify_ms")})
                     local["restore_check_at"] = evidence.get("restore_check_at")
                     # Reading the sealed receipt must not extend its lifetime.
@@ -201,6 +213,11 @@ class OwnerWatch:
         self.job, self.store, self.source = job, store, source
         self.identity = secrets.token_hex(16)
         self.point = None
+        self.origin = (time.time(),time.monotonic())
+
+    def _clock_ok(self):
+        wall,elapsed=time.time()-self.origin[0],time.monotonic()-self.origin[1]
+        return wall>=0 and elapsed>=0 and abs(wall-elapsed)<=3
 
     def start(self):
         with storage._open(self.store.control,write=True) as db:
@@ -238,6 +255,8 @@ class OwnerWatch:
             raise HistoryError("Recheck the owner kit and the last recovery point.")
         with storage._open(self.store.control,write=True) as db:
             state, box = self._current(db)
+            verify_order(state,latest)
+            box["clock_ok"]=box.get("clock_ok",True) and self._clock_ok()
             now = int(time.time())
             if not _active(box, now):
                 raise storage.Refused("expired_watch")
@@ -317,7 +336,9 @@ class OwnerWatch:
             seen = int(time.time())
             if seen < evidence["verified_at"] or evidence["verified_at"] < now:
                 raise HistoryError("Check the local clock.")
-            box.update(evidence=evidence, busy=False, seen=seen, tickets={secrets.token_hex(16):seen})
+            verify_order(current,latest)
+            box.update(evidence=evidence, busy=False, seen=seen, tickets={secrets.token_hex(16):seen},
+                       clock_ok=box.get("clock_ok",True) and self._clock_ok())
             _write(self.store,db,box)
         response = result or {"verified_at":evidence["verified_at"], "activated":False}
         if not self.job.rehearsal:

@@ -66,16 +66,23 @@
       ['Readable copies', count(v.copies) && count(v.required) ? v.copies+' of '+v.required : unknown],
       ['Available space', space(v.free_bytes)],
       ['Last drive check', valid && lastCheck ? lastCheck+' · '+date(scan.checked_at) : unknown],
-      ['Repair progress', valid ? 'No verified rebuild' : unknown]
+      ['Repair progress', !valid ? unknown : v.repair?.phase==='verified' ? 'Rebuild verified' :
+        v.repair?.phase==='restricted' ? 'Local review required' :
+        count(v.repair?.copied) && count(v.repair?.records) ? v.repair.copied+' of '+v.repair.records+' records' : 'No verified rebuild']
     ]);
     display('History', [
       ['Latest backup', date(v.last_backup)], ['Recoverable through', date(v.covered_at)],
       ['Exposure', count(age) ? Math.floor(age/60)+'m '+age%60+'s'+(age>300?' · overdue':'') : unknown],
+      ['Changes since verified point', count(v.uncovered) ? String(v.uncovered) : unknown],
+      ['Missed five-minute windows', count(v.missed_windows) ? String(v.missed_windows) : unknown],
       ['Off-site receipt', valid ? 'Unverified' : unknown], ['Single-drive loss', valid ? 'No guarantee' : unknown]
     ]);
     display('Restore', [
       ['Records compared', date(v.restore_check_at)],
       ['Isolated read', date(v.verified_at)], ['Read duration', count(v.verify_ms) ? v.verify_ms+' ms' : unknown],
+      ['Essential access', count(v.repair?.essential_ms) ? v.repair.essential_ms+' ms' : unknown],
+      ['Writes restored', count(v.repair?.writes_ms) ? v.repair.writes_ms+' ms' : unknown],
+      ['Rebuild duration', count(v.repair?.rebuild_ms) ? v.repair.rebuild_ms+' ms' : unknown],
       ['Full restore time', unknown], ['Music recovery kit', valid ? 'Separate check required' : unknown],
       ['Checkpoint worker', ({ready:'Ready',busy:'In progress',unavailable:'Unavailable'})[v.worker] || unknown]
     ]);

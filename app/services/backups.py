@@ -227,7 +227,7 @@ def create_backup(reason: str = "manual") -> dict[str, Any]:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     settings.backups_dir.mkdir(parents=True, exist_ok=True)
     if not settings.db_path.exists():
-        if reason_text == "pre-restore":
+        if reason_text in ("pre-restore", "pre-update-apply"):
             raise BackupError("The original database is unavailable. Restore stopped.")
         initialize_database()
 
@@ -332,7 +332,7 @@ def create_backup(reason: str = "manual") -> dict[str, Any]:
         "size_bytes": final_path.stat().st_size,
         "sha256": _sha256_path(final_path),
     }
-    if reason_text == "pre-restore":
+    if reason_text in ("pre-restore", "pre-update-apply"):
         # An interrupted restore must never evict an earlier recovery point.
         result["retention_deleted_count"] = 0
         return result

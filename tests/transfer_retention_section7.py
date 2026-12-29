@@ -67,6 +67,22 @@ class TransferRetention(unittest.TestCase):
         upload=self.begin()['upload_id']
         with self.assertRaises(backup.KnowledgeBackupError):backup.append_asset_chunk({'app_key':'foreign'},upload_id=upload,offset=0,data_base64='YQ==')
 
+    def test_edited_source_cannot_accept_earlier_asset(self):
+        upload=self.begin()['upload_id']
+        self.fill(upload)
+        with db() as connection:
+            connection.execute("UPDATE knowledge_items SET content='new revision' WHERE id=?",(self.item,))
+        with self.assertRaises(backup.KnowledgeBackupError):
+            backup.commit_asset_upload(self.identity,upload_id=upload)
+        self.assertEqual(backup._upload_paths(upload)[0].read_bytes(),self.data)
+        self.assertNotEqual(self.begin()['upload_id'],upload)
+
+    def test_owner_kit_cannot_enter_recording_backup(self):
+        self.args['original_name']='owner.VP3B.wav'
+        with self.assertRaises(backup.KnowledgeBackupError):
+            self.begin()
+        self.assertFalse(list(backup._incoming_dir().glob('*.part')))
+
     def test_deleted_source_does_not_accept_or_recreate_attachment(self):
         upload=self.begin()['upload_id'];self.fill(upload);knowledge.delete_knowledge_item(self.item)
         with self.assertRaises(backup.KnowledgeBackupError):backup.commit_asset_upload(self.identity,upload_id=upload)

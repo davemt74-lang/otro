@@ -6,6 +6,7 @@ dedicated directories. It never crawls a drive or backs up arbitrary files.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import secrets
 import shutil
@@ -15,6 +16,43 @@ from .private_history import (
     HistoryError, PrivateHistory, _blob, _directory, _epoch, _install, _INDEX_LIMIT, _stat,
 )
 from .restore_io import move
+from . import private_store as storage
+
+
+def verify_order(state, latest):
+    """Refuse a rolled-back destination even if its current kit is valid."""
+    last = state.get("coverage")
+    if last and (not latest or latest["sequence"] < last["destination"]
+                 or latest["sequence"] == last["destination"] and latest["id"] != last["point"]
+                 or latest["sequence"] == last["destination"] + 1 and latest["parent"] != last["point"]
+                 or latest["sequence"] > last["destination"] + 1):
+        raise HistoryError("Destination differs from the last verified point. Keep both copies.")
+
+
+def _record_coverage(store, previous, latest, inventory, now):
+    with storage._open(store.control,write=True) as db:
+        state = store._state(db)
+        verify_order(state,previous)
+        if previous and (latest["parent"] != previous["id"] or latest["sequence"]!=previous["sequence"]+1):
+            raise HistoryError("Checkpoint sequence changed.")
+        source = inventory["sequence"]
+        if (any(inventory[k] != state[k] for k in ("vault","generation","permission"))
+                or state["paused"] or source > state["sequence"] or
+                (source and not any(r["sequence"]==source and r["head"]==inventory["head"]
+                                    for r in state["receipts"].values()))):
+            raise HistoryError("Source authority changed during checkpoint.")
+        prior = state.get("coverage")
+        if prior and (source < prior["source"] or latest["covered_at"] < prior["verified_at"]):
+            raise HistoryError("Source order or clock unverified.")
+        missed = bool(prior and now-prior["covered_at"]>300)
+        if missed:
+            gaps = state.setdefault("coverage_gaps",[])
+            gaps.append(dict(start=prior["covered_at"],end=now,previous=prior["source"],source=source))
+            del gaps[:-32]
+        state["coverage"]=dict(point=latest["id"],destination=latest["sequence"],
+                               source=source,covered_at=latest["covered_at"],verified_at=now,
+                               gaps=(prior or {}).get("gaps",0)+int(missed))
+        store._put(db,"witness",storage._json(state),mutable=True)
 
 
 class CheckpointJob:
@@ -84,6 +122,8 @@ class CheckpointJob:
                 or (store.status()["rehearsal"] and not self.rehearsal)):
             raise HistoryError("Wrong live store or owner.")
         history, previous = self._load(initialize=initialize)
+        with storage._open(store.control) as db:
+            verify_order(store._state(db),previous)
         if previous and self.incoming.exists() and previous == self._open_candidate():
             history = self._promote(previous)
         covered = int(clock())
@@ -107,6 +147,7 @@ class CheckpointJob:
         if not _epoch(end) or end < latest["recorded_at"]:
             raise HistoryError("Check the clock before relying on coverage.")
         restored.verify_restore(latest, latest=latest, now=end, expected=files)
+        _record_coverage(store,previous,latest,json.loads(files["inventory.json"]),end)
         if previous and end // 3600 != previous["recorded_at"] // 3600:
             restored.consolidate(latest=latest, now=end)
         return {"age_seconds": end - covered, "overdue": end - covered > 300,

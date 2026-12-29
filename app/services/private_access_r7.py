@@ -189,6 +189,7 @@ class Authority:
         self._revision = 0
         self._player = player
         self._output = None
+        self._closing_listener = None
         self._played = set()
 
     def now(self):
@@ -200,6 +201,7 @@ class Authority:
         # Called by local player upon explicit listener/output selection only.
         with self._lock:
             if output is not None:
+                require(self._closing_listener is None)
                 require(type(output) is Output and all(valid_id(v) for v in
                         (output.session,output.listener,output.device,output.output))
                         and type(output.revision) is int and output.revision > 0)
@@ -265,6 +267,30 @@ class Authority:
         with self._lock:
             require(action is None or action in REMOTE)
             self._disable(device,action)
+
+    def controller_lost(self, grant):
+        """Disconnect a specific remote lease. An old disconnect cannot kill
+        a replacement lease or interrupt the local owner's playback."""
+        with self._lock:
+            if self._active.get(grant.scope.device) is grant:
+                self._disable(grant.scope.device,None)
+
+    def change_listener(self, output, *, stop_and_lock):
+        """Local host only. Remove controls before releasing the old library.
+
+        A failed player acknowledgement leaves controls disabled. Cloud logout
+        and management expiry must never enter this local-only transition.
+        """
+        with self._lock:
+            old=self._output
+            if old is not None and (output is None or old.listener!=output.listener):
+                self.select_output(None)
+                self._closing_listener=old
+            pending=self._closing_listener
+            if pending is not None:
+                require(callable(stop_and_lock) and stop_and_lock(pending) is True)
+                self._closing_listener=None
+            self.select_output(output)
 
     def reset(self):
         """Call on lock, identity change, key loss, software change or account recovery."""
