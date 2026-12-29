@@ -1,0 +1,15 @@
+{
+  "assets/ddd-room-v1/studio.glb": "26b343a0e908e335884b8e28eec8f0bc798daf6942aabd84f8c9e295c1f722e7",
+  "modules/ddd-room-motion-v1.js": "2a1474ae82feb1220c7872f525822595ef74601c7a3b548ab62983328a1976d1",
+  "modules/ddd-room-view-v1.js": "cf3c23fa6ba58869dc02d4aff9d13c5981f7ab4c0d6bb4e700ee376151eefbfe",
+  "modules/ddd-studio-editor-v1.css": "d90e19d61608791accefd5e6e209be892957ad7bdfe7b5d04fd282df85494a76",
+  "modules/ddd-studio-editor-v1.js": "90bf454ec520defeb557524faf916e1a9dbfe5ca0c330b7577b1de7f78f773b0",
+  "modules/ddd-studio-edits-v1.js": "858a23096002f783a17f5a4ebfe42da23911bc044807faa4c5b4033cad7e6d27",
+  "modules/ddd-studio-motion-v1.js": "d7289938020dcd96bf0bc7b9299658459349afc23c2a1338db0a4866298d2817",
+  "modules/ddd-studio-package-v1.js": "6815f1e9627a8adee7c6d6db018420a682826abe1f43040bad0623d61d80f19f",
+  "modules/ddd-studio-reference-v1.js": "e995732afc6839ce28d5f2928a80529532150577ae17f5952c84a2188653a8aa",
+  "modules/ddd-studio-replay-v1.js": "853f353aa66215f02c9e70dbf18fd9b961a51577e37b53c15912149a6f6ad8ab",
+  "modules/ddd-studio-roomfile-v1.js": "69ea7c1cd653dbe9b8e6823bafb341b2078dd597a0000487a3e8362e503fe09d",
+  "modules/ddd-studio-trial-v1.css": "0336cbe9cfee14de8fc5d0db9c23ee3a874b7cd2fceaeb9285499b86561881da",
+  "modules/ddd-studio-trial-v1.js": "7a0c757555539d64a59e5247fbddf9d52db160f34bf1ec1ac34657c826534f9d"
+}

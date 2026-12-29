@@ -8,7 +8,7 @@ reset() before changing local identity. Durable revocation uses store.fence().
 from __future__ import annotations
 
 import base64
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import json
 import re
@@ -19,6 +19,7 @@ from . import private_store as storage
 from .private_access_r7 import PURPOSE, Scope
 from .private_store import Refused, Unavailable
 from .room_layout_r7 import STUDIO01_SHA256, studio_layout, validate_layout
+from . import room_edits_r7 as edits
 
 _ACTIONS = frozenset({"room.read", "room.save", "room.delete"})
 _SCHEMA = "vp3.studio01.room.v1"
@@ -157,14 +158,16 @@ class RoomStore:
         with storage._open(self.store.control) as db:
             state = self.store._state(db)
             _check(scope.profile not in state["revoked"])
-            with self._guard:
-                now = self._clock()
-                access = _Access(scope, site, actions, _writer(state), now, now + seconds)
-                for action in actions:
-                    _check(scope.allows(action, PURPOSE[action], local=True)
-                           and self._current(scope, site, action) is True)
-                self._active[scope.device] = access
-                return access
+        # A writer holds _guard through SQLite commit. Never wait for it with
+        # a shared read transaction open. Every use rechecks this writer.
+        with self._guard:
+            now = self._clock()
+            access = _Access(scope, site, actions, _writer(state), now, now + seconds)
+            for action in actions:
+                _check(scope.allows(action, PURPOSE[action], local=True)
+                       and self._current(scope, site, action) is True)
+            self._active[scope.device] = access
+            return access
 
     def close(self, access):
         with self._guard:
@@ -212,8 +215,9 @@ class RoomStore:
             current = state["latest"].get(self.record(access))
             if current:
                 _check(current["kind"] == "room" and current["profile"] == access.scope.profile)
-            _check(self._allowed(access, action))
-            return state, current
+        # Release the shared SQLite lock before the second permission check.
+        _check(self._allowed(access, action))
+        return state, current
 
     def _decode(self, state, current, access):
         _check(current and not current["deleted"])
@@ -226,13 +230,23 @@ class RoomStore:
         history = data["history"]
         _check(len(history) == current["revision"] <= _MAX_HISTORY, "incomplete_room_history")
         head = None
+        doc, inverse, parents = None, [], []
+        r0 = studio_layout(base)
         for index, row in enumerate(history):
             receipt = state["receipts"].get(row["operation"])
             _check(receipt and receipt["record"] == current["record"]
                    and receipt["revision"] == index+1 and not receipt["deleted"]
                    and row["index"] == index and row["parent"] == head
                    and row["device"] == receipt["room_binding"]["device"], "room_history_mismatch")
-            validate_layout(row["layout"], base)
+            if "editor" in row:
+                _check(index > 0 and "resolution" not in row)
+                doc, computed, inverse = edits.replay(r0, doc, row["editor"], row["device"], head, parents)
+                _check(_json_equal(computed, row["layout"]) and _json_equal(doc["notes"], row["notes"]),
+                       "room_history_mismatch")
+            else:
+                _check(not index or "editor" not in history[index-1])
+                validate_layout(row["layout"], base)
+                doc = edits.original(row["layout"], row["notes"])
             _notes(row["notes"], row["layout"])
             if "resolution" in row:
                 _check(index > 0 and row["resolution"]["state"] == "prepared")
@@ -242,9 +256,11 @@ class RoomStore:
                 _validate_resolution(row["resolution"], original,
                                      history[index-1]["layout"], row["layout"])
             head = receipt["head"]
-        _check(head == current["head"] and history[0]["layout"] == studio_layout(base))
+            parents.append(head)
+        _check(head == current["head"] and history[0]["layout"] == r0)
         return dict(base=base, layout=history[-1]["layout"], notes=history[-1]["notes"],
-                    history=history, head=head, index=len(history)-1, revision=len(history))
+                    history=history, head=head, index=len(history)-1, revision=len(history),
+                    document=doc, inverse=inverse, parents=parents)
 
     def read(self, access):
         state, current = self._view(access, "room.read")
@@ -318,9 +334,58 @@ class RoomStore:
     def save(self, access, *, operation, parent, layout, base=None, notes=None):
         return self._write(access, operation, parent, layout, base, notes, False)
 
+    def edit(self, access, *, operation, parent, journal):
+        _check(parent is not None and type(journal) is dict and self._allowed(access, "room.read"))
+        storage._validate(journal)
+        raw = storage._json(journal)
+        _check(len(raw) <= 65536, "oversized_room_edit")
+        return self._write(access, operation, parent, None, None, None, False,
+                           editor=json.loads(raw), still_valid=lambda: self._allowed(access, "room.read"))
+
     def delete(self, access, *, operation, parent):
         _check(parent is not None)
         return self._write(access, operation, parent, None, None, None, True)
+
+    def _edit_binding(self, access, op, parent, request):
+        return _hash([_SCHEMA, "editor-create" if parent is None else "editor-save",
+                      self.record(access), access.scope.device, access.writer, op, parent, request])
+
+    def _pending_token(self, state, access):
+        """Only direct editor writes have the marker. Never infer a purpose from an op ID."""
+        intent = state["intent"] or {}
+        if (state.get("recovery") or state["paused"] or state.get("held")
+                or set(intent) != {"operation", "digest", "room_binding"}):
+            return None
+        op, binding = intent["operation"], intent["room_binding"]
+        current = state["latest"].get(self.record(access), {})
+        if (set(binding) != {"device", "request", "editor"}
+                or binding["device"] != access.scope.device or current.get("deleted")
+                or op in state["receipts"] or op in state["abandoned"]
+                or binding["editor"] != self._edit_binding(access, op, current.get("head"), binding["request"])):
+            return None
+        return _hash(["abandon-studio-edit", access.writer, state["head"], intent])
+
+    def pending_edit(self, access):
+        """Return an opaque confirmation token without exposing an unpublished journal."""
+        state, _ = self._view(access, "room.read")
+        _check(self._allowed(access, "room.save"))
+        return self._pending_token(state, access)
+
+    def abandon_edit(self, access, token):
+        """Retire one unconfirmed operation after an explicit owner decision."""
+        _check(type(token) is str and self._allowed(access, "room.read")
+               and self._allowed(access, "room.save"))
+        with ExitStack() as leases, storage._open(self.store.control, write=True) as db:
+            state = self.store._state(db)
+            _check(_writer(state) == access.writer and access.scope.profile not in state["revoked"]
+                   and self._pending_token(state, access) == token)
+            self.store._healthy(state)
+            _check(leases.enter_context(self._lease(access, "room.save", _writer(state),
+                                                    lambda: self._allowed(access, "room.read"))))
+            state["abandoned"].append(state["intent"]["operation"])
+            state["intent"] = None
+            self.store._put(db, "witness", storage._json(state), mutable=True)
+        return True
 
     def _discard_stage(self, scope):
         """Abandon only a matching unconfirmed attempt before discarding its source."""
@@ -341,7 +406,7 @@ class RoomStore:
             self.store._put(db, "witness", storage._json(state), mutable=True)
 
     def _write(self, access, operation, parent, layout, base, notes, delete, *,
-               still_valid=lambda: True, resolution=None, stage=None):
+               still_valid=lambda: True, resolution=None, stage=None, editor=None):
         action = "room.delete" if delete else "room.save"
         state, current = self._view(access, action)
         op = _operation(operation)
@@ -356,8 +421,22 @@ class RoomStore:
             raw = storage._json([layout, notes])
             _check(len(raw) <= 65536, "oversized_room_edit")
             layout, notes = json.loads(raw)
-        binding = dict(device=access.scope.device, request=_hash([
-            self.record(access), op, action, parent, layout, notes, STUDIO01_SHA256, resolution]))
+        # Preserve the exact Phase 2 retry digest on all earlier operation types.
+        request = [self.record(access), op, action, parent, layout, notes, STUDIO01_SHA256, resolution]
+        if editor is not None:
+            request.append(editor)
+        binding = dict(device=access.scope.device, request=_hash(request))
+        # Keep the original binding on exact retries, including legacy receipts
+        # and held writes being reconciled under a replacement writer.
+        previous = state["receipts"].get(op) or state.get("held", {}).get(op)
+        if not previous and (state["intent"] or {}).get("operation") == op:
+            previous = state["intent"]
+        if previous:
+            if "editor" in previous.get("room_binding", {}):
+                binding["editor"] = previous["room_binding"]["editor"]
+        elif (stage is None and not delete and resolution is None
+              and (editor is not None or (parent is None and notes is None))):
+            binding["editor"] = self._edit_binding(access, op, parent, binding["request"])
         existing = self._receipt(access, operation, action, binding)
         if existing is not None:
             return existing
@@ -370,7 +449,14 @@ class RoomStore:
         if delete:
             data, files = {}, {}
         else:
-            validate_layout(layout, base)
+            if editor is not None:
+                _check(current)
+                document, layout, _ = edits.replay(studio_layout(base), prior["document"], editor,
+                                                   access.scope.device, parent, prior["parents"])
+                notes = document["notes"]
+            else:
+                _check(not history or "editor" not in history[-1], "review_room_changes")
+                validate_layout(layout, base)
             _check(history or layout == studio_layout(base), "original_layout_required")
             _check(len(history) < _MAX_HISTORY, "room_history_full")
             if notes is None:
@@ -383,6 +469,8 @@ class RoomStore:
                                 parent=parent, layout=layout, notes=_notes(notes, layout)))
             if resolution is not None:
                 history[-1]["resolution"] = resolution
+            if editor is not None:
+                history[-1]["editor"] = editor
             data = dict(schema=_SCHEMA, scope=_identity(access.scope, access.site),
                         base=STUDIO01_SHA256, history=history)
             _check(len(storage._json(data)) <= _MAX_MANIFEST, "room_manifest_full")
