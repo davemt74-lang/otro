@@ -117,6 +117,43 @@ class Worker(unittest.TestCase):
                     self.assertEqual(len(children),1)
                     self.assertIsNotNone(children[0].poll())
 
+    def test_windows_cleanup_preserves_the_original_error_and_stops_on_conflict(self):
+        remove = packs.shutil.rmtree
+        failure = PermissionError("busy")
+        failure.winerror = 32
+        attempts = []
+        def temporarily_busy(path):
+            attempts.append(path)
+            if len(attempts) < 3:
+                raise failure
+            remove(path)
+        with patch.object(packs.shutil, "rmtree", side_effect=temporarily_busy):
+            with self.assertRaisesRegex(packs.Blocked, "offline_sample_failed"):
+                with packs._workspace(home):
+                    raise packs.Blocked("offline_sample_failed")
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(len(set(attempts)), 1)
+        self.assertFalse(attempts[0].exists())
+        with tempfile.TemporaryDirectory(dir=home) as tmp:
+            root = Path(tmp)
+            path = root / "worker"
+            path.mkdir()
+            identity = packs.storage._safe(path, directory=True)
+            with patch.object(packs.shutil, "rmtree", side_effect=failure) as cleanup, \
+                    patch.object(packs.time, "sleep"):
+                self.assertRaisesRegex(packs.Blocked, "workspace_cleanup_failed",
+                                       packs._remove_workspace, path, identity)
+                self.assertEqual(cleanup.call_count, 8)
+            with patch.object(packs.shutil, "rmtree", side_effect=PermissionError("denied")) as denied:
+                self.assertRaisesRegex(packs.Blocked, "workspace_cleanup_failed",
+                                       packs._remove_workspace, path, identity)
+                denied.assert_called_once()
+            path.rename(root / "original")
+            path.mkdir()
+            (path / "keep").write_bytes(b"unrelated")
+            self.assertRaisesRegex(packs.Blocked, "workspace_changed", packs._remove_workspace, path, identity)
+            self.assertEqual((path / "keep").read_bytes(), b"unrelated")
+
     def test_requires_ordered_progress_and_valid_cpu_result(self):
         sample=dict(cpu=True,synthetic=True,identity=253,landmarks=729)
         reply=json.dumps(dict(ok=True,pack="likeness",task="verify",result=sample))

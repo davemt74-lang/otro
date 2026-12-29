@@ -1,11 +1,13 @@
 """Pinned, CPU-only GNM installs. No pip, PATH lookup, setup hooks or remote scripts."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import stat
 import subprocess
 import tarfile
@@ -268,6 +270,31 @@ def _monitor(events, steps, start, check, progress):
             return event
 
 
+def _remove_workspace(path, identity):
+    # Windows can briefly retain a sharing lock on a terminated process's
+    # working directory. Retry only that private directory, never its parent.
+    delays = (.025, .05, .1, .2, .4, .8, 1.0)
+    for attempt in range(len(delays)+1):
+        try:
+            require(storage._safe(path, directory=True) == identity, "workspace_changed")
+            shutil.rmtree(path)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == len(delays):
+                raise Blocked("workspace_cleanup_failed") from exc
+            time.sleep(delays[attempt])
+
+
+@contextmanager
+def _workspace(parent):
+    path = Path(tempfile.mkdtemp(dir=parent))
+    identity = storage._safe(path, directory=True)
+    try:
+        yield str(path)
+    finally:
+        _remove_workspace(path, identity)
+
+
 def run(root, pack, task, payload, check, progress=None):
     """Run exactly the shipped worker. Never accept a script, command or path from the client."""
     require(task in {"verify","fit","preview"} and pack in _OPTIONS)
@@ -279,7 +306,7 @@ def run(root, pack, task, payload, check, progress=None):
     program = CATALOG/"gnm_worker.py"
     storage._safe(program,directory=False)
     check()
-    with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+    with _workspace(root.parent) as tmp:
         env = {k:os.environ[k] for k in ("SYSTEMROOT","WINDIR") if k in os.environ}
         env.update(USERPROFILE=tmp, HOME=tmp, LOCALAPPDATA=tmp, TEMP=tmp, TMP=tmp, APPDATA=tmp,
                    PATH=str(binary.parent), OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1",
@@ -314,8 +341,10 @@ def run(root, pack, task, payload, check, progress=None):
             finally:
                 if process.poll() is None:
                     process.kill()
+                process.wait(timeout=5)
                 if thread.ident is not None:
                     thread.join(5)
+                    require(not thread.is_alive(), "worker_stop_failed")
     result = json.loads(raw)
     require(result.get("ok") is True and result.get("pack")==pack and result.get("task")==task
             and type(result.get("result")) is dict, "offline_sample_failed")
