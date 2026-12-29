@@ -42,7 +42,9 @@ async def lifespan(application: FastAPI):
                 start_bridge()
             from .services.upgrade_recovery_r7 import confirm_start
             confirm_start()
-            yield
+            from .services.system_health_r7 import observing
+            with observing(application):
+                yield
 
 
 @asynccontextmanager

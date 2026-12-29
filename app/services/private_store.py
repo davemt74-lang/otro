@@ -110,7 +110,9 @@ def _database(root: Path) -> Path:
 
 
 @contextmanager
-def _open(root: Path, *, create=False, write=False, recover=False):
+def _open(root: Path, *, create=False, write=False, recover=False, observe=False):
+    if observe and (create or write or recover):
+        raise Refused("observation_is_read_only")
     _safe(root, directory=True)
     path = _database(root)
     if create:
@@ -132,13 +134,25 @@ def _open(root: Path, *, create=False, write=False, recover=False):
         journal = True
     # SQLite itself determines if an interrupted transaction needs rollback.
     # Never remove a journal. Offline readers and supplied kits stay read-only.
+    if observe and journal:
+        raise Unavailable("transaction_in_progress")
     live_recovery = recover and journal
     uri = path.as_uri() + ("?mode=rw" if create or write or live_recovery else "?mode=ro")
-    with closing(sqlite3.connect(uri, uri=True, timeout=2, isolation_level=None)) as db:
+    with closing(sqlite3.connect(uri, uri=True, timeout=0 if observe else 2, isolation_level=None)) as db:
+        if observe:
+            db.execute("PRAGMA query_only=ON")
+            # Suppress WAL/SHM creation during mode detection, even if an
+            # unexpected WAL database arrives without its sidecars. Use
+            # SQLite's own descriptor throughout (POSIX locks are per process).
+            # Return to normal locking before any reads of application data.
+            if db.execute("PRAGMA locking_mode=EXCLUSIVE").fetchone() != ("exclusive",):
+                raise Unavailable("observation_unavailable")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA temp_store=MEMORY")
         if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
             raise Unavailable("unexpected_journal_mode")
+        if observe and db.execute("PRAGMA locking_mode=NORMAL").fetchone() != ("normal",):
+            raise Unavailable("observation_unavailable")
         if write or create or live_recovery:
             db.execute("PRAGMA synchronous=EXTRA")
             if db.execute("PRAGMA synchronous").fetchone() != (3,):
@@ -254,7 +268,7 @@ class PrivateStore:
         return state
 
     @contextmanager
-    def _member(self, member, *, write=False):
+    def _member(self, member, *, write=False, observe=False):
         root = Path(member["path"])
         # A missing drive permits a verified survivor read. A present
         # drive with a contradictory identity must instead stop recovery.
@@ -264,7 +278,7 @@ class PrivateStore:
         if "disk" in member:
             from . import protected_disks_r7 as disks
             disks.check_mount(root, member["disk"])
-        with _open(root, write=write, recover=True) as db:
+        with _open(root, write=write, recover=not observe, observe=observe) as db:
             if self._get(db, "member") != _json(member["marker"]):
                 raise Unavailable("wrong_member")
             yield db

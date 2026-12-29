@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>System Health · HomeServer</title>
+  <link rel="stylesheet" href="/assets/system-health-r7.css">
+  <script src="/assets/system-health-r7.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <a href="/system">‹ &nbsp; Setup &amp; Diagnostics</a>
+      <span>Local owner &nbsp;·&nbsp; Read only</span>
+    </header>
+    <div class="heading">
+      <div>
+        <h1>System Health</h1>
+        <p>Quick Check reads the latest local observations. It never starts a repair or turns on your camera or microphone.</p>
+      </div>
+      <button type="button" id="check" disabled>Quick Check</button>
+    </div>
+    <section class="summary" aria-labelledby="headline">
+      <div role="status" aria-live="polite" aria-atomic="true">
+        <h2 id="headline">Waiting for a local report</h2>
+        <p id="advice">Keep your original files until protection can be verified.</p>
+      </div>
+      <div class="checked">
+        Last observation
+        <strong id="observed">Unknown</strong>
+        <span id="refresh">Checks every 5 seconds while open</span>
+      </div>
+    </section>
+    <div class="grid">
+      <section aria-labelledby="protectionTitle">
+        <h2 id="protectionTitle">Private storage</h2>
+        <dl id="storage"></dl>
+        <p>Matching records in the drive index do not prove the files are intact. A save receipt only covers that change in the enrolled store.</p>
+      </section>
+      <section aria-labelledby="backupTitle">
+        <h2 id="backupTitle">Independent backup</h2>
+        <dl id="backup"></dl>
+        <p>The five-minute target uses the age of the recoverable data. A later verification never resets this clock.</p>
+      </section>
+      <section aria-labelledby="recoveryTitle">
+        <h2 id="recoveryTitle">Recovery evidence</h2>
+        <dl id="recovery"></dl>
+        <p>An isolated read checks saved data. It does not activate a restore or certify physical drive recovery.</p>
+      </section>
+      <section aria-labelledby="resourcesTitle">
+        <h2 id="resourcesTitle">This computer</h2>
+        <p class="warning" id="limits" hidden></p>
+        <dl id="resources"></dl>
+        <p>Available space is for the HomeServer data volume. Keep space for staging and rollback. Drive checks come from your last inspection in Data Protection &amp; Recovery and expire after five minutes.</p>
+      </section>
+    </div>
+    <footer>Keep the source of pending changes. Local-only saves, open recordings and files outside the protected store can be lost if a drive fails.</footer>
+  </main>
+</body>
+</html>

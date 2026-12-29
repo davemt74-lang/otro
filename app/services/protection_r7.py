@@ -60,6 +60,23 @@ def _live_store():
     return _local()
 
 
+def recovery_pending():
+    """No startup guard, lease, recovery, initialization or journal writes."""
+    from ..config import settings
+    from . import workload_r7
+    if "recovery" in workload_r7.status()["active"]:
+        return True
+    for name in ("active-restore.json", "pending", ".pending-before-stage", "recovery-required.json"):
+        try:
+            (settings.restore_dir / name).lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        return True
+    return False
+
+
 def _summary():
     now = int(time.time())
     view = {"state":"unknown", "level":"unknown", "copies":None, "required":None,
@@ -68,10 +85,12 @@ def _summary():
     local = {"worker":"unknown", "last_backup":None, "covered_at":None, "verified_at":None,
              "verify_ms":None, "preview":None, "request":None, "ticket":None, "free_bytes":None}
     try:
+        if recovery_pending():
+            return view, local
         store = _live_store()
         if store is None:
             return view | {"state":"unprotected", "level":"unconfigured", "pending":False}, local
-        with storage._open(store.control, recover=True) as db:
+        with storage._open(store.control, observe=True) as db:
             state = store._state(db)
             if state["rehearsal"]:
                 return view, local
@@ -80,7 +99,7 @@ def _summary():
             copies = 0
             for member in store._readable(state):
                 try:
-                    with store._member(member) as replica:
+                    with store._member(member, observe=True) as replica:
                         store._check_cursor(replica, state)
                         for receipt in state["latest"].values():
                             store._verified(replica, receipt)
@@ -129,7 +148,7 @@ def _summary():
             local["free_bytes"] = shutil.disk_usage(store.control).free
         except OSError:
             pass
-        if not 0 <= int(time.time()) - view["checked_at"] < LIFETIME:
+        if recovery_pending() or not 0 <= int(time.time()) - view["checked_at"] < LIFETIME:
             raise storage.Unavailable("stale_check")
         return view, local
     except UNAVAILABLE:

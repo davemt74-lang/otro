@@ -96,3 +96,6 @@ try{
  assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);
  console.log('PASS Settings, five safe controls, owner worker, mobile size, stale and revoked views, no external requests');
 }finally{await browser.close()}
+
+// The isolated observation page must work independently of the action panel.
+await import('./system_health_ui_r7.mjs');
