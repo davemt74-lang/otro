@@ -136,8 +136,13 @@ def storage_transition(store, db, state):
     """
     source=state.get("recovery") or state["recovery_history"][-1]
     phase=source["phase"]
+    # The member pointer changed, but the new writer is still paused. This
+    # internal boundary does not change the user-visible repair state. Do not
+    # generate a fresh delivery or carry an old session into the new epoch.
+    if phase=="committed":
+        return
     status=("verified" if phase=="verified" else
-            "repairing" if phase in ("staged","rebuilding","committed") else "degraded")
+            "repairing" if phase in ("staged","rebuilding") else "degraded")
     authority=[state[k] for k in ("vault","generation","permission")]
     data=None
     if db.execute("SELECT 1 FROM sealed WHERE slot=?",(_SLOT,)).fetchone():

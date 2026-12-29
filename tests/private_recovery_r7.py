@@ -261,6 +261,7 @@ class Recovery(TestCase):
         store,nodes,rec=self.setup_store(self.root,index=1)
         nodes[2].rename(self.root/"missing")
         outcomes=[]
+        deliveries=[]
         class Stop(threading.Event):
             def wait(self,delay):
                 return self.is_set()
@@ -268,15 +269,20 @@ class Recovery(TestCase):
         def report(row):
             outcomes.append(row["phase"])
             with patch("app.private_storage_api._local",return_value=store):
-                item=private_incidents.pending_for("test","account")[0]
-                self.assertEqual(item["incident"],row["incident"])
-                if row["phase"]=="verified":
+                items=private_incidents.pending_for("test","account")
+                for item in items:
+                    self.assertEqual(item["incident"],row["incident"])
+                    deliveries.append(item["state"])
                     self.assertTrue(private_incidents.acknowledge("test","account",item["delivery"]))
+                self.assertEqual(private_incidents.pending_for("test","account"),[])
+                if row["phase"]=="verified":
+                    worker(self.root).step()
                     self.assertEqual(private_incidents.pending_for("test","account"),[])
             if row["phase"]=="verified" or len(outcomes)>9:
                 stop.set()
         rec.watch(stop=stop,report=report)
         self.assertEqual(outcomes,["degraded","staged","committed","verified"])
+        self.assertEqual(deliveries,["degraded","repairing","verified"])
         self.assertLess(rec.status()["essential_ms"],60000)
         self.assertIsNotNone(rec.status()["writes_ms"])
         self.verify(store)
