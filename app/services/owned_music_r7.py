@@ -82,11 +82,79 @@ class _FrameLock:
                 self._gate.notify_all()
 
 
+class _Ahead:
+    """One bounded producer per player. It never owns the speaker or playhead.
+
+    Twelve MPEG frames cover 288 ms at 48 kHz and use at most 54 KiB of
+    stereo PCM. Every queued frame passed the authenticated reader. A seek
+    replaces the iterator, so even a pending disk read cannot replay old PCM.
+    """
+    limit = 12
+    # A decoder blocked in a driver cannot be safely killed. Bound the
+    # consumer wait and reuse the same producer even after a manual retry.
+    wait_seconds = 3.0
+
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.frames = deque()
+        self.cursor = self.worker = None
+        self.failed = False
+
+    def reset(self, cursor=None):
+        with self.changed:
+            self.frames.clear()
+            self.failed = False
+            self.cursor = cursor
+            if cursor is not None and self.worker is None:
+                worker = threading.Thread(target=self._fill, name="owned-decode", daemon=True)
+                worker.start()
+                self.worker = worker
+            self.changed.notify_all()
+
+    def _fill(self):
+        while True:
+            with self.changed:
+                self.changed.wait_for(lambda: self.cursor is None or self.failed or len(self.frames) < self.limit)
+                cursor = self.cursor
+                if cursor is None or self.failed:
+                    self.worker = None
+                    return
+            # Disk reads, authenticated blocks, seek preroll and decoder work
+            # must not delay a pause, listener lock or microphone takeover.
+            try:
+                block = next(cursor)
+            except Exception:
+                # End of stream is legal only after the last signed sample.
+                block = None
+            with self.changed:
+                if self.cursor is cursor:
+                    if not block:
+                        self.failed = True
+                    else:
+                        self.frames.append(block)
+                    self.changed.notify_all()
+
+    def wait(self, cursor):
+        with self.changed:
+            return self.changed.wait_for(
+                lambda: cursor is not self.cursor or bool(self.frames) or self.failed,
+                timeout=self.wait_seconds)
+
+    def take(self, cursor):
+        with self.changed:
+            require(self.cursor is cursor and self.frames, "decode_failed")
+            block = self.frames.popleft()
+            self.changed.notify_all()
+            return block
+
+
 class Player:
     """Use-once session. This process owns progress, including during a page refresh."""
     def __init__(self, output=Speaker):
         self.output = output
         self.lock = _FrameLock()
+        self._ahead = _Ahead()
+        self._consumer = threading.Lock()
         self.album = self.sink = self.decoder = self.thread = None
         self.ticket = ""
         self.holds = set()
@@ -115,6 +183,10 @@ class Player:
     def sample(self):
         return self.positions.get(self._key(), 0)
 
+    def _discard(self):
+        self.decoder = None
+        self._ahead.reset()
+
     def _drain(self):
         sink, self.sink = self.sink, None
         if sink:
@@ -131,12 +203,14 @@ class Player:
             try:
                 self._drain()
             finally:
-                self.decoder = None
-                if self.album:
-                    self.album.stream.close()
-                self.album = None
+                self._discard()
+                album, self.album = self.album, None
                 self.positions.clear()
                 self.ticket = ""
+                # A failing temporary-file close must never leave a usable
+                # listener ticket, active album or previous playhead behind.
+                if album:
+                    album.stream.close()
 
     def shutdown(self):
         try:
@@ -195,7 +269,8 @@ class Player:
                     self.positions[self._key()] = value
                 elif self.sample == a.samples:
                     self.positions[self._key()] = 0
-                self.decoder = self.reason = None
+                self._discard()
+                self.reason = None
             elif action == "play":
                 a = self.album.audio(self.index)
                 require(a.name not in self.album.damaged, "damaged_track")
@@ -210,41 +285,73 @@ class Player:
             return self.status()
 
     def pump(self):
-        """Write at most one frame. Control changes apply between committed frames."""
-        with self.lock:
-            if not self.playing or self.holds:
-                return False
-            a = self.album.audio(self.index)
-            if not self.decoder:
-                self.decoder = self.album.pcm(self.index, self.sample)
-            data = next(self.decoder)
-            if self.voices:
-                import numpy as np
-                data = (np.frombuffer(data, dtype="<i2")//5).astype("<i2").tobytes()
-            if not self.sink:
-                self.sink = self.output(*a.detail[:2])
-            if self.sink.write(data):
-                self.underruns += 1
-            self.positions[self._key()] = self.sample+len(data)//(a.detail[1]*2)
-            if self.sample == a.samples:
-                self.epoch += 1
-                self.decoder = None
-                if not self.repeat and self.index+1 == len(self.album.tracks):
+        """Wait outside the control lock. Commit one frame after rechecking intent."""
+        with self._consumer:
+            with self.lock:
+                if not self.playing or self.holds:
+                    return False
+                if self.decoder is None:
+                    try:
+                        self.decoder = self.album.pcm(self.index, self.sample)
+                        self._ahead.reset(self.decoder)
+                    except Exception:
+                        return self._stop_uncertain()
+                cursor = self.decoder
+            ready = self._ahead.wait(cursor)
+            with self.lock:
+                if self.decoder is not cursor or not self.playing or self.holds:
+                    return False
+                if not ready:
+                    return self._stop_uncertain()
+                try:
+                    return self._commit(self._ahead.take(cursor))
+                except Exception:
+                    return self._stop_uncertain()
+
+    def _stop_uncertain(self):
+        # Never replay an uncertain write. Mark the fault before releasing
+        # the frame lock to another listener or selection.
+        self.playing = False
+        self._discard()
+        self.reason = "output_uncertain"
+        self.epoch += 1
+        try:
+            self._drain()
+        except Exception:
+            pass
+        return False
+
+    def _commit(self, data):
+        a = self.album.audio(self.index)
+        stride = a.detail[1]*2
+        require(len(data) % stride == 0 and self.sample+len(data)//stride <= a.samples)
+        if self.voices:
+            import numpy as np
+            data = (np.frombuffer(data, dtype="<i2")//5).astype("<i2").tobytes()
+        if not self.sink:
+            self.sink = self.output(*a.detail[:2])
+        if self.sink.write(data):
+            self.underruns += 1
+        self.positions[self._key()] = self.sample+len(data)//(a.detail[1]*2)
+        if self.sample == a.samples:
+            self.epoch += 1
+            self._discard()
+            if not self.repeat and self.index+1 == len(self.album.tracks):
+                self.playing = False
+                self._drain()
+            else:
+                nxt = self.index if self.repeat else self.index+1
+                b = self.album.audio(nxt)
+                if b.name in self.album.damaged:
                     self.playing = False
+                    self.reason = "damaged_track"
                     self._drain()
                 else:
-                    nxt = self.index if self.repeat else self.index+1
-                    b = self.album.audio(nxt)
-                    if b.name in self.album.damaged:
-                        self.playing = False
-                        self.reason = "damaged_track"
+                    if a.detail[:2] != b.detail[:2]:
                         self._drain()
-                    else:
-                        if a.detail[:2] != b.detail[:2]:
-                            self._drain()
-                        self.index = nxt
-                        self.positions[self._key()] = 0
-            return True
+                    self.index = nxt
+                    self.positions[self._key()] = 0
+        return True
 
     def _run(self):
         while True:
@@ -252,20 +359,7 @@ class Player:
                 if not self.playing:
                     self.thread = None
                     return
-                try:
-                    wrote = self.pump()
-                except Exception:
-                    # Output may have disappeared mid-write. Avoid automatic
-                    # replay of a frame whose audible position is uncertain.
-                    self.playing, self.decoder = False, None
-                    self.reason = "output_uncertain"
-                    self.epoch += 1
-                    try:
-                        self._drain()
-                    except Exception:
-                        pass
-                    self.thread = None
-                    return
+            wrote = self.pump()
             time.sleep(0 if wrote else 0.02)
 
 

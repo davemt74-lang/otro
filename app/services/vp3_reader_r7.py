@@ -282,7 +282,9 @@ class Album:
     """Seekable ciphertext input. Caller owns the handle and serializes access."""
     def __init__(self, stream, backup, secret, trust, *, retained_corrections=None):
         self.stream = stream
-        self._io_lock = threading.Lock()
+        self._cursor = threading.Condition()
+        self._busy = False
+        self._audio_waiting = 0
         size = stream.seek(0, 2)
         require(48 < size <= MAX_FILE)
         h = self._read(0, 48)
@@ -328,12 +330,23 @@ class Album:
                 self, trust, h, user[2], retained_corrections, edition_id, origins, findings)
 
 
-    def _read(self, offset, size):
-        # A tab and the speaker may read different authenticated blocks.
-        # Never hold this cursor lock during image conversion or MP3 decoding.
-        with self._io_lock:
+    def _read(self, offset, size, *, audio=False):
+        # A waiting speaker gets the next cursor turn, even if an extras tab
+        # immediately requests another chunk. No codec runs inside this gate.
+        with self._cursor:
+            self._audio_waiting += int(audio)
+            try:
+                self._cursor.wait_for(lambda: not self._busy and (audio or not self._audio_waiting))
+                self._busy = True
+            finally:
+                self._audio_waiting -= int(audio)
+        try:
             self.stream.seek(offset)
             return binary(self.stream.read(size), size)
+        finally:
+            with self._cursor:
+                self._busy = False
+                self._cursor.notify_all()
 
     def _layout(self, assets, storage, cursor, end):
         items(storage, len(items(assets, 1, 1024)))
@@ -523,7 +536,15 @@ class Album:
     def _block(self, asset, i, factory=None):
         n = min(BLOCK, asset.packed-i*BLOCK)
         j = asset.initial+i
-        ciphertext = self._read(asset.offset+i*(BLOCK+16), n+16)
+        offset = asset.offset+i*(BLOCK+16)
+        if asset.kind == "mp3":
+            ciphertext = self._read(offset, n+16, audio=True)
+        else:
+            # Yield the shared stream between short reads, then authenticate
+            # the entire original block before decoding any part of the tab.
+            chunk = 32 << 10
+            ciphertext = b"".join(self._read(offset+at, min(chunk, n+16-at))
+                                  for at in range(0, n+16, chunk))
         if factory is not None:
             factory.update(ciphertext)
         aad = b"VP3/1/block"+self.binding+j.to_bytes(4, "big")+n.to_bytes(4, "big")

@@ -341,6 +341,187 @@ class ReaderTest(unittest.TestCase):
 
 
 class OutputTest(unittest.TestCase):
+    def test_failed_stream_close_still_retires_listener(self):
+        from app.services.owned_music_r7 import Player
+        play = Player()
+        self.addCleanup(play.close)
+        old = issue(seconds=1).open()
+        ticket = play.install(old, "")["ticket"]
+        play.act(ticket, "seek", 321)
+        with patch.object(old.stream, "close", side_effect=OSError("temporary stream error")):
+            with self.assertRaises(OSError):
+                play.act(ticket, "close")
+        old.stream.close()
+        self.assertEqual(play.status(), {"state": "empty", "ticket": ""})
+        self.assertIsNone(play.album)
+        self.assertFalse(play.positions)
+        fresh = play.install(issue(seconds=1).open(), "")
+        self.assertNotEqual(fresh["ticket"], ticket)
+        self.assertEqual(fresh["sample"], 0)
+        with self.assertRaisesRegex(ValueError, "stale"):
+            play.act(ticket, "close")
+
+    def test_stuck_decoder_stops_without_spawning_replacements(self):
+        from threading import Event
+        from app.services.owned_music_r7 import Player
+        entered, resume = Event(), Event()
+        opened = []
+        play = Player(lambda *_: opened.append(True))
+        self.addCleanup(play.close)
+        album = issue(seconds=1).open()
+        source = album.pcm
+        ticket = play.install(album, "")["ticket"]
+
+        def stalled(track, sample):
+            entered.set()
+            resume.wait(5)
+            yield from source(track, sample)
+
+        with patch.object(album, "pcm", stalled), patch.object(play._ahead, "wait_seconds", .12):
+            try:
+                play.act(ticket, "play")
+                self.assertTrue(entered.wait(1))
+                worker = play._ahead.worker
+                for attempt in range(2):
+                    consumer = play.thread
+                    if consumer:
+                        consumer.join(1)
+                        self.assertFalse(consumer.is_alive())
+                    status = play.status()
+                    self.assertEqual(status["reason"], "output_uncertain")
+                    self.assertFalse(status["requested"])
+                    self.assertEqual(status["sample"], 0)
+                    self.assertIs(play._ahead.worker, worker)
+                    self.assertIsNone(play.decoder)
+                    with self.assertRaisesRegex(ValueError, "choose_position"):
+                        play.act(ticket, "play")
+                    if attempt == 0:
+                        play.act(ticket, "seek", 0)
+                        play.act(ticket, "play")
+            finally:
+                resume.set()
+            worker.join(1)
+            self.assertFalse(worker.is_alive())
+            self.assertFalse(play._ahead.frames)
+            self.assertFalse(opened)
+
+    def test_slow_decode_does_not_hold_controls_or_replay_after_seek(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from types import SimpleNamespace
+        from app.services.owned_music_r7 import Player
+        entered, resume = Event(), Event()
+        frames = []
+        output = SimpleNamespace(write=frames.append, close=lambda: None)
+        play = Player(lambda *_: output)
+        self.addCleanup(play.close)
+        album = issue(seconds=1).open()
+        source = album.pcm
+        token = play.install(album, "")["ticket"]
+        play.playing = True
+
+        def delayed(track, sample):
+            if not sample:
+                entered.set()
+                resume.wait(4)
+            yield from source(track, sample)
+
+        with patch.object(album, "pcm", delayed), ThreadPoolExecutor(2) as pool:
+            pending = pool.submit(play.pump)
+            try:
+                self.assertTrue(entered.wait(2))
+                pool.submit(play.hold, "mic").result(1)
+                self.assertEqual(play.status()["sample"], 0)
+                self.assertEqual(pool.submit(play.act, token, "seek", 3000).result(1)["sample"], 3000)
+                self.assertFalse(pending.result(1))
+                self.assertFalse(play.pump())
+            finally:
+                resume.set()
+            self.assertEqual(frames, [])
+            play.release("mic")
+            self.assertTrue(play.pump())
+            self.assertEqual(frames, [next(source(0, 3000))])
+
+    def test_blocked_read_ahead_keeps_verified_frames_and_live_voice_gain(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from types import SimpleNamespace
+        from app.services.owned_music_r7 import Player
+        entered, resume = Event(), Event()
+        frames = []
+        output = SimpleNamespace(write=frames.append, close=lambda: None)
+        play = Player(lambda *_: output)
+        self.addCleanup(play.close)
+        album = issue(seconds=1).open()
+        source = album.pcm
+        expected = list(source(0))
+        play.install(album, "")
+        play.playing = True
+
+        def delayed(track, sample):
+            for i, item in enumerate(source(track, sample)):
+                if i == 8:
+                    entered.set()
+                    resume.wait(4)
+                yield item
+
+        with patch.object(album, "pcm", delayed), ThreadPoolExecutor(1) as pool:
+            try:
+                self.assertTrue(play.pump())
+                self.assertTrue(entered.wait(2))
+                play.voice(True)
+                self.assertTrue(pool.submit(play.pump).result(1))
+                play.voice(False)
+                for _ in range(6):
+                    self.assertTrue(pool.submit(play.pump).result(1))
+                expected[1] = (np.frombuffer(expected[1], dtype="<i2")//5).astype("<i2").tobytes()
+                self.assertEqual(frames, expected[:8])
+                pending = pool.submit(play.pump)
+                play.close()
+                self.assertFalse(pending.result(1))
+                self.assertEqual(play.status()["state"], "empty")
+            finally:
+                resume.set()
+        self.assertEqual(frames, expected[:8])
+
+    def test_waiting_audio_reads_before_next_large_tab_chunk(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        import time
+        f = issue(seconds=1)
+        book = f.open()
+        entered, resume = Event(), Event()
+        positions = []
+
+        class Slow(io.BytesIO):
+            def read(self, size):
+                positions.append(self.tell())
+                if len(positions) == 1:
+                    entered.set()
+                    resume.wait(4)
+                return super().read(size)
+
+        book.stream = Slow(f.media)
+        with ThreadPoolExecutor(3) as pool:
+            try:
+                first = pool.submit(book._read, 10, 1)
+                self.assertTrue(entered.wait(1))
+                tab = pool.submit(book._read, 20, 1)
+                sound = pool.submit(book._read, 30, 1, audio=True)
+                deadline = time.monotonic()+1
+                while time.monotonic() < deadline:
+                    with book._cursor:
+                        if book._audio_waiting:
+                            break
+                    time.sleep(.001)
+                else:
+                    self.fail("audio did not queue")
+            finally:
+                resume.set()
+            for offset, task in ((10, first), (20, tab), (30, sound)):
+                self.assertEqual(task.result(1), f.media[offset:offset+1])
+        self.assertEqual(positions, [10, 30, 20])
+
     def test_selection_waits_for_one_frame_even_without_scheduler_yield(self):
         from concurrent.futures import ThreadPoolExecutor
         import threading
