@@ -26,14 +26,30 @@ class Flow(Fixtures):
                                             headless=True)
             try:
                 for relay,width in ((False,1280),(True,375)):
+                    if relay:
+                        # New owner approval, new display and a different route.
+                        # The record reference is supplied by the user.
+                        self.assertNotEqual(self.issue().session,self.grant.session)
                     with self.connect(relay=relay) as (c,report):
                         page=await open_display(browser,c.assets,c)
                         await page.set_viewport_size({"width":width,"height":720})
                         page.set_default_timeout(7000)
+                        if relay:
+                            self.assertEqual(await page.locator("#reference").input_value(),"")
+                            self.assertEqual(await page.locator("#savedId").text_content(),"")
+                            await page.locator("#reference").fill(previous_reference)
+                            await page.locator("#open").click()
+                            await expect(page.locator("#content")).to_have_text(previous_text)
+                            self.assertEqual(self.store.status()["sequence"],1)
+                            print("PASS fresh grant reopens earlier turn with its reference and no duplicate")
                         text="Private synthetic text "+str(width)
                         await page.locator("#text").fill(text)
+                        reference=await page.locator("#draftId").text_content()
+                        self.assertRegex(reference,r"^[0-9a-f]{32}$")
                         await page.locator("#save").click()
                         await expect(page.locator("#status")).to_have_text("Saved locally on HomeServer.")
+                        await expect(page.locator("#savedId")).to_have_text(reference)
+                        previous_reference,previous_text=reference,text
                         await page.locator("#read").click()
                         await expect(page.locator("#content")).to_have_text(text)
                         await page.locator('[data-screen="protection"]').click()

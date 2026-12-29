@@ -8,6 +8,7 @@ import os
 import secrets
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -160,6 +161,62 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(self.worker.poll(),"preview")
         self.worker.run_action("preview")
         self.assertEqual(protection.local_summary()["completed"],ticket)
+
+    def test_inflight_save_preserves_due_checkpoint_and_queued_preview(self):
+        ticket = protection.local_summary()["ticket"]
+        protection.request_check("preview", ticket)
+        deferred = []
+        def during_save(stage, index):
+            if stage == "intent":
+                for due in (False, True):
+                    deferred.append(self.worker.poll(due=due))
+                pending = protection.local_summary()
+                self.assertTrue(pending["pending"])
+                self.assertIsNone(pending["ticket"])
+                self.assertEqual(pending["request"], "preview")
+                self.assertRaises(storage.PendingSave, self.store.snapshot, now=int(time.time()))
+        with patch.object(storage, "_boundary", side_effect=during_save):
+            self.insert("r2","save2")
+        self.assertEqual(deferred, [None, None])
+        self.assertEqual(self.worker.poll(due=True), "backup")
+        self.worker.run_action("backup")
+        self.assertEqual(self.worker.poll(), "preview")
+        self.worker.run_action("preview")
+        view = protection.local_summary()
+        self.assertEqual(view["completed"], ticket)
+        self.assertEqual(view["preview"]["unchanged"], 2)
+
+    def test_watch_retries_only_a_pending_snapshot(self):
+        self.worker.stop()
+        before = self.job._load()[1]["sequence"]
+        saved = self.store.snapshot(now=int(time.time()))
+        done = threading.Event()
+        with patch.object(self.store, "snapshot", side_effect=[storage.PendingSave(), saved]) as call:
+            self.worker.watch(stop=done, report=lambda result: done.set())
+            self.assertEqual(call.call_count, 2)
+        self.assertTrue(done.is_set())
+        self.assertEqual(self.job._load()[1]["sequence"], before + 1)
+        done.clear()
+        with patch.object(self.store, "snapshot", side_effect=storage.Unavailable("storage_changed")) as call:
+            self.assertRaises(storage.Unavailable, self.worker.watch, stop=done, report=self.fail)
+            self.assertEqual(call.call_count, 1)
+        self.assertEqual(self.job._load()[1]["sequence"], before + 1)
+        self.assertEqual(protection.local_summary()["worker"], "unavailable")
+
+    def test_stranded_save_never_renews_a_queued_request(self):
+        view = protection.local_summary()
+        protection.request_check("verify", view["ticket"])
+        def during_save(stage, index):
+            if stage == "intent":
+                self.assertIsNone(self.worker.poll())
+                with patch.object(protection.time, "time", return_value=view["checked_at"]+21):
+                    self.assertRaises(storage.Refused, self.worker.poll)
+                    stale = protection.local_summary()
+                    self.assertIsNone(stale["ticket"])
+                    self.assertIsNone(stale["backup_age_seconds"])
+                    self.assertEqual(stale["worker"], "unavailable")
+        with patch.object(storage, "_boundary", side_effect=during_save):
+            self.insert("r2","save2")
 
     def test_missing_records_or_key(self):
         (self.directory/"records").rename(self.directory/"lost")

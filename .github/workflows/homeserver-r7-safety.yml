@@ -31,6 +31,7 @@ on:
       - 'app/services/knowledge*.py'
       - 'app/local_voice_api.py'
       - 'tests/*_r7.py'
+      - 'tests/*_r7.mjs'
       - 'scripts/check_r7_recovery.py'
       - 'scripts/private_checkpoints_r7.py'
       - 'scripts/prepare_recovery_python.py'
@@ -45,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [source, package]
+        suite: [source, package, browser]
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -61,6 +62,17 @@ jobs:
       - name: Run isolated recovery and pairing regressions
         if: matrix.suite == 'source'
         run: python scripts/check_r7_recovery.py
+      - name: Check private display and owner controls with synthetic records
+        if: matrix.suite == 'browser'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --ignore-scripts --package-lock=false playwright@1.58.0
+          python -m playwright install chromium
+          node tests/protection_ui_r7.mjs
+          node tests/private_client_ui_r7.mjs
+          python tests/private_display_r7.py
+          python tests/private_flow_r7.py
       - name: Assemble a disposable Windows binary
         if: matrix.suite == 'package'
         run: python -m PyInstaller --clean --noconfirm HomeServer.spec

@@ -47,18 +47,18 @@ export async function mountPrivateClient(host){
   mounted=true;
   const life=new AbortController(),{signal}=life;
   let unsubscribe,authorize,request,close,subject,grants,timer,proof;
-  let expires=Infinity,deadline=Infinity,pending=null,saved=null,busy=false;
-  const known=new Map();
+  let expires=Infinity,deadline=Infinity,draft=null,pending=null,saved=null,busy=false;
+  const known=new Map(),revisions=new Map();
   const status=message=>{if(!signal.aborted)el('status').textContent=message};
   function lock(){
     if(signal.aborted)return;
     life.abort();
     clearTimeout(timer);clearTimeout(proof);
-    pending=saved=subject=grants=authorize=request=null;
-    known.clear();
+    draft=pending=saved=subject=grants=authorize=request=null;
+    known.clear();revisions.clear();
     el('client').hidden=el('lock').hidden=true;
     for(const field of document.querySelectorAll('input,textarea'))field.value='';
-    for(const name of ['content','incidents','summary','status'])el(name).replaceChildren();
+    for(const name of ['content','incidents','summary','status','draftId','savedId'])el(name).replaceChildren();
     el('client').replaceChildren();
     el('locked').hidden=false;
     try{unsubscribe?.()}catch{}
@@ -94,11 +94,21 @@ export async function mountPrivateClient(host){
   }
 
   const tabs=[...document.querySelectorAll('[data-screen]')];
+  // Offer the same opaque reference before dispatch and on every retry. It
+  // conveys no read permission and never leaves the view via a URL or cache.
+  function edit(){
+    if(busy||pending||signal.aborted)return;
+    if(el('text').value.trim())draft??=operation();
+    else draft=null;
+    el('draftId').textContent=draft||'';
+    el('draftReference').hidden=!draft;
+    status('');controls();
+  }
   function controls(){
     for(const button of el('client').querySelectorAll('button'))button.disabled=busy;
     el('text').readOnly=busy||!!pending;
     el('reference').readOnly=busy;
-    el('save').disabled=busy||!el('text').value.trim()||el('text').value.length>6000;
+    el('save').disabled=busy||!draft||!el('text').value.trim()||el('text').value.length>6000;
     el('save').textContent=pending?'Retry save':'Save to HomeServer';
     el('read').hidden=!saved||!grants.has('chat.read');
     el('open').disabled=busy||!id(el('reference').value);
@@ -152,14 +162,19 @@ export async function mountPrivateClient(host){
   function save(){
     const text=el('text').value;
     if(!text.trim()||text.length>6000)return;
-    pending??=Object.freeze({operation:operation(),text});
+    if(!draft)return;
+    pending??=Object.freeze({operation:draft,text});
     clearMessage();
     void run('chat.save',pending,result=>{
       if(result.operation!==pending.operation||!['saved_locally','pending'].includes(result.status)||
          (result.revision!==undefined&&!positive(result.revision)))fail();
-      if(result.status==='pending')return status('Save pending. Retry to confirm this message.');
-      saved={operation:pending.operation,revision:result.revision||1};
-      pending=null;el('text').value='';
+      if(result.status==='pending')return status('Save unconfirmed. Keep this reference and retry the same message.');
+      if(!positive(result.revision))fail();
+      saved={operation:pending.operation,revision:result.revision};
+      revisions.set(saved.operation,saved.revision);
+      el('savedId').textContent=saved.operation;el('savedReference').hidden=false;
+      el('draftId').textContent='';el('draftReference').hidden=true;
+      draft=pending=null;el('text').value='';
       status('Saved locally on HomeServer.');
     });
   }
@@ -167,8 +182,9 @@ export async function mountPrivateClient(host){
     if(!id(ref.operation))return;
     clearMessage();
     void run('chat.read',{operation:ref.operation},result=>{
-      if(result.operation!==ref.operation||!positive(result.revision)||result.revision<ref.revision||
+      if(result.operation!==ref.operation||!positive(result.revision)||result.revision<(revisions.get(ref.operation)||1)||
          typeof result.text!=='string'||result.text.length>6000)fail();
+      revisions.set(ref.operation,result.revision);
       el('content').textContent=result.text;
       el('message').hidden=false;
       el('reference').value='';status('');
@@ -240,12 +256,12 @@ export async function mountPrivateClient(host){
     if(!visible.length)fail();
     el('client').querySelector('nav').hidden=visible.length===1;
     const write=grants.has('chat.save'),view=grants.has('chat.read');
-    el('compose').hidden=!write;el('lookup').hidden=!view||write;
+    el('compose').hidden=!write;el('lookup').hidden=!view;
     el('text').disabled=!write;
-    if(write){on(el('text'),'input',controls);click(el('save'),save)}
+    if(write){on(el('text'),'input',edit);click(el('save'),save)}
     if(view){
       on(el('reference'),'input',controls);
-      click(el('open'),()=>read({operation:el('reference').value,revision:1}));
+      click(el('open'),()=>read({operation:el('reference').value}));
       click(el('read'),()=>{if(saved)read(saved)});
     }
     if(grants.has('status.read'))click(el('check'),()=>{clearSummary();void run('status.read',{},summary)});

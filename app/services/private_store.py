@@ -43,6 +43,10 @@ class Unavailable(RuntimeError):
     """Preserve the original. No alternate writer or weaker level is selected."""
 
 
+class PendingSave(Unavailable):
+    """The witness has an unfinished save. No snapshot has been taken."""
+
+
 def _json(value) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False,
                       separators=(",", ":")).encode()
@@ -480,7 +484,7 @@ class PrivateStore:
         with _open(self.control) as db:
             state = self._state(db)
             if state["intent"]:
-                raise Unavailable("unfinished_operation")
+                raise PendingSave("unfinished_operation")
             self._guard_view(state)
             files,expiry = {},{}
             for name, item in state["latest"].items():

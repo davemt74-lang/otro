@@ -207,9 +207,11 @@ class OwnerWatch:
             state = self.store._state(db)
             box = _mail(self.store, db, state)
             now = int(time.time())
-            if (state["rehearsal"] or state["paused"] or state["intent"] or _active(box,now)
+            if (state["rehearsal"] or state["paused"] or _active(box,now)
                     or (box.get("busy") and 0 <= now-box["seen"] < 360)):
                 raise storage.Refused("watch_unavailable")
+            if state["intent"]:
+                raise storage.PendingSave("unfinished_save")
             _write(self.store,db,{"authority":_binding(state), "watch":self.identity,
                                   "seen":now, "online":True, "busy":True})
 
@@ -237,9 +239,14 @@ class OwnerWatch:
         with storage._open(self.store.control,write=True) as db:
             state, box = self._current(db)
             now = int(time.time())
-            request = box.pop("request", None)
             if not _active(box, now):
                 raise storage.Refused("expired_watch")
+            # A normal save commits its intent before publishing the record.
+            # Do not consume a request, renew proof or move the scheduled
+            # deadline during that gap. A stranded intent expires the watch.
+            if state["intent"] and (due or box.get("request")):
+                return None
+            request = box.pop("request", None)
             if request and not 0 <= now-request["issued"] < LIFETIME:
                 request = None
             if due and request and request["action"] != "backup":
@@ -248,9 +255,10 @@ class OwnerWatch:
                 box["request"] = request
                 request = None
             action = request["action"] if request else "backup" if due else None
-            if action and (action not in _ACTIONS or state["intent"]):
-                raise storage.Refused("unfinished_save")
-            box.update(busy=bool(action), seen=now, command=request["id"] if request else None)
+            if action and action not in _ACTIONS:
+                raise storage.Refused("unknown_action")
+            box.update(busy=bool(action), seen=now, command=request["id"] if request else None,
+                       issued=request["issued"] if request else now)
             box["tickets"] = {} if action else _tickets(box, now) | {secrets.token_hex(16):now}
             _write(self.store,db,box)
             return action
@@ -260,8 +268,10 @@ class OwnerWatch:
             raise storage.Refused("unknown_action")
         with storage._open(self.store.control) as db:
             state, box = self._current(db)
-            if not box.get("busy") or state["intent"]:
+            if not box.get("busy") or not 0 <= int(time.time()) - box.get("issued",box["seen"]) < LIFETIME:
                 raise storage.Refused("inactive_request")
+            if state["intent"]:
+                raise storage.PendingSave("unfinished_save")
             before = state["head"]
         result = None
         previous = None
@@ -336,15 +346,35 @@ class OwnerWatch:
                 _write(self.store,db,{})
 
     def watch(self, *, stop, report):
-        self.start()
+        # A save can start after poll, even immediately before snapshot().
+        # Only retry that specific pre-snapshot condition, outside all DB
+        # transactions. Never retry publication, storage or authority errors.
+        cancelled = object()
+        def after_save(operation):
+            deadline = time.monotonic() + 8
+            while True:
+                try:
+                    return operation()
+                except storage.PendingSave:
+                    if time.monotonic() >= deadline:
+                        raise
+                    if stop.wait(0.2):
+                        return cancelled
+
+        if after_save(self.start) is cancelled:
+            return
         try:
-            deadline = time.monotonic()+240
-            report(self.run_action("backup"))
-            while not stop.wait(2):
-                action = self.poll(due=time.monotonic()>=deadline)
+            action = "backup"
+            while True:
                 if action:
                     if action=="backup":
                         deadline=time.monotonic()+240
-                    report(self.run_action(action))
+                    result = after_save(lambda: self.run_action(action))
+                    if result is cancelled:
+                        return
+                    report(result)
+                if stop.wait(2):
+                    return
+                action = self.poll(due=time.monotonic()>=deadline)
         finally:
             self.stop()

@@ -34,10 +34,15 @@
         <div id="compose" class="panel" hidden>
           <label for="text">Your message</label>
           <textarea id="text" rows="6" maxlength="6000" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Type a private message" disabled></textarea>
+            <div id="draftReference" hidden>
+              <p><strong>Message reference</strong> <code id="draftId"></code></p>
+              <small>Keep this reference before saving. If the session closes before confirmation, check the reference with read access before sending again.</small>
+            </div>
           <div class="actions">
             <button id="save" class="primary" disabled>Save to HomeServer</button>
             <button id="read" hidden>Open saved message</button>
           </div>
+            <p id="savedReference" hidden><strong>Last saved reference</strong> <code id="savedId"></code></p>
           <small>Unsaved text clears when this session locks or closes.</small>
         </div>
         <div class="panel" id="lookup" hidden>

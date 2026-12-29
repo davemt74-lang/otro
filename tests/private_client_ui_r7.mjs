@@ -107,8 +107,19 @@ try{
  assert.equal(await page.evaluate(()=>self.origin),'null');
  assert.deepEqual(await calls(),[]);
  await page.fill('#text',message);
+ const ref=await page.textContent('#draftId');
+ assert.match(ref,/^[0-9a-f]{32}$/);
+ assert.ok(await page.locator('#lookup').isVisible());
+ assert.ok(await page.locator('#savedReference').isHidden());
+ await page.fill('#text',message+' ');
+ await page.fill('#text',message);
+ assert.equal(await page.textContent('#draftId'),ref);
+ assert.deepEqual(await calls(),[]);
  for(const attempt of ['timeout','mismatch','pending']){
   await mode(attempt);await click('#save');
+  assert.equal(await page.textContent('#draftId'),ref);
+  assert.ok(await page.locator('#savedReference').isHidden());
+  assert.match(await page.textContent('#status'),/unconfirmed/);
   assert.equal(await page.inputValue('#text'),message);
   assert.ok(await page.locator('#text').evaluate(field=>field.readOnly));
   assert.equal(await page.textContent('#save'),'Retry save');
@@ -118,14 +129,22 @@ try{
  const saves=await calls();
  assert.equal(saves.length,4);
  assert.equal(new Set(saves.map(call=>call.body.operation)).size,1);
+ assert.equal(saves[0].body.operation,ref);
+ assert.equal(await page.textContent('#savedId'),ref);
+ assert.equal(await page.textContent('#draftId'),'');
+ assert.ok(await page.locator('#savedReference').isVisible());
  assert.ok(saves.every(call=>call.action==='chat.save'&&call.body.text===message));
  assert.equal(await page.inputValue('#text'),'');
  assert.equal(await page.textContent('#status'),'Saved locally on HomeServer.');
  await click('#read');assert.equal(await page.textContent('#content'),message);
  assert.equal(await page.locator('#content img').count(),0);
  await mode('old');await click('#read');assert.ok(await page.locator('#message').isHidden());
+ await page.fill('#reference',ref);await click('#open');assert.ok(await page.locator('#message').isHidden());
  await mode('');await click('#read');
- await page.fill('#text','another');await click('#save');
+ await page.fill('#text','another');
+ assert.notEqual(await page.textContent('#draftId'),ref);
+ assert.equal(await page.textContent('#savedId'),ref);
+ await click('#save');
  assert.notEqual((await calls()).at(-1).body.operation,saves[0].body.operation);
  console.log('PASS opaque sandbox, stable retry after loss or pending, no false confirmation, safe text readback and stale revision refusal');
 
@@ -143,6 +162,8 @@ try{
  assert.equal(play.action,'playback.control');assert.equal(play.body.command,'play');
  assert.deepEqual(Object.keys(play.body).sort(),['command','operation']);
  await page.click('#lock');await locked();
+ assert.ok(!(await page.textContent('body')).includes(ref));
+ assert.ok(!JSON.stringify(logs).includes(ref));
  assert.deepEqual(await page.evaluate(()=>[fixture.closed,fixture.cancelled]),[1,1]);
  console.log('PASS expiring protection evidence, minimal incident acknowledgment, duplicate suppression and control-only playback');
 
@@ -153,6 +174,15 @@ try{
    await page.fill('#reference','sample');await click('#open');
    assert.equal(await page.textContent('#content'),'READ_ONLY');
    assert.ok(await page.locator('#compose').isHidden());
+  }else if(permission==='chat.save'){
+   assert.ok(await page.locator('#lookup').isHidden());
+   await page.fill('#text','Write only');
+   const token=await page.textContent('#draftId');
+   await click('#save');
+   assert.equal(await page.textContent('#savedId'),token);
+   assert.ok(await page.locator('#read').isHidden());
+   await page.click('#lock');await locked();
+   assert.ok(!(await page.textContent('body')).includes(token));
   }else if(permission==='alerts.read'){
    await click('#refresh');assert.equal(await page.locator('#incidents button').count(),0);
   }

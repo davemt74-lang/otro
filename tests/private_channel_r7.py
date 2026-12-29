@@ -206,9 +206,16 @@ class ChannelTests(Fixtures):
 
     def test_unapproved_fallback_and_profile_isolation(self):
         for level in ("protected","maximum"):
-            self.issue(level=level)
+            grant=self.issue(level=level)
             with self.connect() as (c,_):
-                self.assertEqual(c.exchange("chat.save",CHAT)["status"],"pending")
+                actions=asyncio.run(c.authorize())["actions"]
+                self.assertIn("chat.read",actions)
+                self.assertNotIn("chat.save",actions)
+                self.assertRaises(Locked,c.exchange,"chat.save",CHAT)
+            # Even bypassing the normal client's refusal yields no local write.
+            self.assertEqual(channel._chat(self.policy,grant,"chat.save",CHAT)["status"],"pending")
+            self.issue(level=level,actions=frozenset({"chat.save"}),output=None)
+            self.denied()
         self.assertEqual(self.store.status()["sequence"],0)
         self.issue()
         with self.connect() as (c,_):
@@ -219,6 +226,21 @@ class ChannelTests(Fixtures):
         self.issue()
         self.store.fence(generation=1,pause=True)
         self.denied()
+
+    def test_idle_lease_expiry_reclaims_capacity_and_peer(self):
+        def add(number, peer):
+            return self.issue(replace(SCOPE,device=f"screen{number}"),peer=peer,
+                              actions=frozenset({"status.read"}),output=None,seconds=5)
+        self.assertRaises(Locked,add,2,self.pin)
+        leases=[add(i,f"{i:064x}") for i in range(63)]
+        self.assertRaises(Locked,add,64,f"{64:064x}")
+        self.offset=6
+        replacement=add(64,leases[0].peer)
+        self.policy.check(replacement)
+        self.policy.check(self.grant)
+        self.assertRaises(Locked,add,65,self.pin)
+        self.offset=0
+        self.assertRaises(Locked,self.policy.check,leases[1])
 
     def test_expiry_replay_and_listener_switch(self):
         with self.connect() as (c,_):

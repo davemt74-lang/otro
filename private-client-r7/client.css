@@ -29,6 +29,9 @@ textarea::placeholder{color:#90a7b3}
 input{flex:1 1 210px}
 .actions,li{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 #lookup .actions{margin-top:12px}
+#draftReference{margin-bottom:16px}
+#draftReference small{margin-top:5px}
+#compose code{display:block;user-select:all;font-size:.94rem;color:var(--text);overflow-wrap:anywhere}
 small{display:block;color:var(--muted);margin-top:14px;font-size:.88rem}
 #content{white-space:pre-wrap;color:inherit;unicode-bidi:plaintext}
 #status{margin-top:16px;color:var(--mint);font-size:.95rem}

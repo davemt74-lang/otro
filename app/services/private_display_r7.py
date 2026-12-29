@@ -77,7 +77,9 @@ async key => {
         lock();
         throw Error('Locked');
     }
-    addEventListener('pagehide', close, true);
+    // A real document teardown also closes or navigates the host page.
+    // Clear immediately without a binding call into the disappearing realm.
+    addEventListener('pagehide', e => e.isTrusted && !e.persisted ? lock() : close(), true);
     document.addEventListener('visibilitychange', () => { if (document.hidden) close(); }, true);
     document.addEventListener('freeze', close, true);
     document.addEventListener('securitypolicyviolation', close, true);
@@ -218,7 +220,7 @@ class _Display:
                                                      for v in self.assets.values()))
         # The production Client carries the exact release pinned at handshake.
         # A later caller cannot substitute a different signed build.
-        require(self.assets == getattr(self.connection, "assets", self.assets))
+        require(self.assets == getattr(self.connection, "assets", None))
         require(browser.browser_type.name == "chromium" and browser.is_connected())
         # A fresh context has no previous workers. The document sandbox and
         # worker-src 'none' deny worker access before any client code can run.

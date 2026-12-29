@@ -166,8 +166,12 @@ class Grant:
 
     def display(self):
         s = self.scope
+        # The installed writer cannot confirm replicated commits yet. Do not
+        # let the client collect text it has no route to save.
+        available = self.actions if self.level == "local" else self.actions - {"chat.save"}
+        require(available)
         return dict(account=s.account, profile=s.profile, person=s.person, device=s.device,
-                    session=self.session, revision=self.revision, actions=sorted(self.actions),
+                    session=self.session, revision=self.revision, actions=sorted(available),
                     expires=self.expires, client=PROTOCOL)
 
 
@@ -206,10 +210,21 @@ class Authority:
                 self._output = output
                 self._played.clear()
 
+    def _within_lease(self, grant, now):
+        elapsed = self._mono() - grant.start
+        return (grant.issued <= now < min(grant.expires, self.review.expires)
+                and 0 <= elapsed < grant.expires - grant.issued
+                and abs(now - grant.issued - elapsed) <= 3)
+
     def issue(self, scope: Scope, *, peer, actions, writer, seconds, level, output=None):
         """Owner-approved in-memory authorization. Each call replaces that device's old lease."""
         with self._lock:
             now = self.now()
+            # A disconnected client may never check in after expiry. Retire
+            # expired entries before enforcing peer uniqueness and capacity.
+            for device, existing in list(self._active.items()):
+                if not self._within_lease(existing, now):
+                    del self._active[device]
             require(type(scope) is Scope and scope.account == self.account
                     and type(peer) is str and _HEX.fullmatch(peer)
                     and type(actions) is frozenset and actions and actions <= REMOTE
@@ -268,11 +283,8 @@ class Authority:
         with self._lock:
             require(self._active.get(grant.scope.device) is grant)
             now = self.now()
-            elapsed = self._mono()-grant.start
             try:
-                valid = (grant.issued <= now < min(grant.expires,self.review.expires)
-                         and 0 <= elapsed < grant.expires-grant.issued
-                         and abs(now-grant.issued-elapsed) <= 3 and self._current(grant) is True)
+                valid = self._within_lease(grant, now) and self._current(grant) is True
             except Exception:
                 valid = False
             if not valid:

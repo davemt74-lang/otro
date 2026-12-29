@@ -151,6 +151,10 @@ async def run():
             await inspect(browser,assets)
             await denied(SimpleNamespace(browser_type=SimpleNamespace(name="unknown")),assets,Fixture(assets))
             await denied(browser,dict(assets, **{"client.js":b"changed"}),Fixture(assets))
+            missing = Fixture(assets)
+            del missing.assets
+            await denied(browser,assets,missing)
+            assert not missing.authorized
             await denied(browser,dict(assets,worker=b"unapproved"),Fixture(assets))
             for changed in ({"actions":["storage.restore"]}, {"client":"old"}, {"revision":True},
                             {"expires":int(time.time())-1}, {"session":" "}, {"extra":MARKER}):
