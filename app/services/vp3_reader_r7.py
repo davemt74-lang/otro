@@ -195,9 +195,14 @@ def _license(envelope, user, h, binding, trust):
     from Cryptodome.Protocol import HPKE
     _, generation, private, pk = user
     require(envelope[:8] == b"VP3L\x01\0\0\0")
-    box = HPKE.new(receiver_key=private, aead_id=HPKE.AEAD.AES256_GCM,
-                   enc=envelope[8:40], info=b"VP3/1/license"+binding)
-    plain = box.unseal(envelope[40:], auth_data=envelope[:8]+h)
+    try:
+        box = HPKE.new(receiver_key=private, aead_id=HPKE.AEAD.AES256_GCM,
+                       enc=envelope[8:40], info=b"VP3/1/license"+binding)
+        plain = box.unseal(envelope[40:], auth_data=envelope[:8]+h)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("locked") from exc
+    # Once the envelope opened, the owner credential worked. A bad grant or
+    # unavailable issuing authority cannot be repaired by retyping the secret.
     n = integer(int.from_bytes(plain[:4], "big"), 1, 65476)
     require(len(plain) == 65480 and not any(plain[4+n:]))
     record = items(decode(plain[4:4+n]), 4)
@@ -239,8 +244,38 @@ def _custom(rows):
 
 
 def _language(value):
-    if value is not None:
-        require(re.fullmatch(r"[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*", text(value, 63)))
+    """RFC 5646 syntax only. Preserve the original case and require no online registry."""
+    if value is None:
+        return
+    require(re.fullmatch(r"[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*", text(value, 63)))
+    tag = value.lower()
+    if tag in ("en-gb-oed i-ami i-bnn i-default i-enochian i-hak i-klingon i-lux i-mingo "
+               "i-navajo i-pwn i-tao i-tay i-tsu sgn-be-fr sgn-be-nl sgn-ch-de art-lojban "
+               "cel-gaulish no-bok no-nyn zh-guoyu zh-hakka zh-min zh-min-nan zh-xiang").split():
+        return
+    primary, *tail = tag.split("-")
+    if primary == "x":
+        require(tail)
+        return
+    require(len(primary) >= 2)
+    if len(primary) <= 3:
+        for _ in range(3):
+            if tail and re.fullmatch("[a-z]{3}", tail[0]):
+                tail.pop(0)
+    for field in ("[a-z]{4}", "[a-z]{2}|[0-9]{3}"):
+        if tail and re.fullmatch(field, tail[0]):
+            tail.pop(0)
+    used = set()
+    while tail and re.fullmatch("[0-9][a-z0-9]{3}|[a-z0-9]{5,8}", tail[0]):
+        require(tail[0] not in used)
+        used.add(tail.pop(0))
+    while tail and tail[0] != "x":
+        require(len(tail[0]) == 1 and tail[0] not in used)
+        used.add(tail.pop(0))
+        require(tail and len(tail[0]) >= 2)
+        while tail and len(tail[0]) >= 2:
+            tail.pop(0)
+    require(not tail or len(tail) > 1)
 
 
 class Album:
@@ -261,9 +296,9 @@ class Album:
         self.binding = digest(h+index+seal)
         try:
             user = unlock(backup, secret)
-            license = _license(self._read(end, LICENSE), user, h, self.binding, trust)
         except Exception as exc:
             raise ValueError("locked") from exc
+        license = _license(self._read(end, LICENSE), user, h, self.binding, trust)
         self.listener = user[0]
         self._cipher = AESGCM(license[13])
         directory = decode(self._cipher.decrypt(bytes(12), index, b"VP3/1/index"+h))
@@ -521,6 +556,7 @@ class Album:
 
     def _validate_media(self, sealed, expected):
         from cryptography.exceptions import InvalidTag
+        import av
         factory = hashlib.sha256(sealed)
         localized = False
         for a in self.assets.values():
@@ -536,11 +572,13 @@ class Album:
             try:
                 if a.kind == "mp3":
                     require(asset_digest.digest() == a.fingerprint)
-                    for _ in self._frames(a, 0, 0, validate=True):
+                    # Headers alone cannot prove that the payload decodes. Test once
+                    # per asset, including frames removed by the final trim.
+                    for _ in self._decoded(a, 0, 0, validate=True):
                         pass
                 else:
                     self._small(a)
-            except (ValueError, OSError, zlib.error, InvalidTag):
+            except (ValueError, OSError, zlib.error, InvalidTag, av.error.FFmpegError):
                 self.damaged.add(a.name)
         require(localized or factory.digest() == expected, "unlocalized_damage")
 
@@ -585,31 +623,39 @@ class Album:
     def audio(self, track):
         return self.assets[self.tracks[integer(track, 0, len(self.tracks)-1)][7]]
 
+    def _decoded(self, asset, first, pointer, *, validate=False):
+        import av
+        import numpy as np
+
+        rate, channels = asset.detail[:2]
+        codec = av.CodecContext.create("mp3float", "r")
+        codec.options = {"err_detect": "explode"}
+        for index, packet in self._frames(asset, first, pointer, validate=validate):
+            decoded = codec.decode(av.Packet(packet))
+            require(len(decoded) == 1)
+            frame = decoded[0]
+            require(not frame.is_corrupt and frame.samples == SAMPLES and frame.sample_rate == rate
+                    and len(frame.layout.channels) == channels and frame.format.name == "fltp")
+            signal = frame.to_ndarray()
+            require(np.isfinite(signal).all())
+            yield index, signal
+
     def pcm(self, track, sample=0):
         """Stream one verified MPEG frame at a time. No demux or automatic trim."""
         from bisect import bisect_right
-        import av
         import numpy as np
 
         a = self.audio(track)
         require(a.name not in self.damaged, "damaged_track")
-        rate, channels, frames, start, end, seeks = a.detail
+        _, _, frames, start, end, seeks = a.detail
         target = start+integer(sample, 0, a.samples-1)
         preroll = max(0, target//SAMPLES-10)
         first, pointer = seeks[bisect_right(seeks, preroll, key=lambda x: x[0])-1]
-        codec = av.CodecContext.create("mp3float", "r")
-        for index, packet in self._frames(a, first, pointer):
-            decoded = codec.decode(av.Packet(packet))
-            require(len(decoded) == 1)
-            frame = decoded[0]
-            require(frame.samples == SAMPLES and frame.sample_rate == rate
-                    and len(frame.layout.channels) == channels and frame.format.name == "fltp")
+        for index, signal in self._decoded(a, first, pointer):
             left = max(0, target-index*SAMPLES)
             right = min(SAMPLES, (frames-index)*SAMPLES-end)
             if right > left:
-                signal = frame.to_ndarray()[:, left:right].T
-                require(np.isfinite(signal).all())
-                yield np.clip(np.rint(signal*32768), -32768, 32767).astype("<i2").tobytes()
+                yield np.clip(np.rint(signal[:, left:right].T*32768), -32768, 32767).astype("<i2").tobytes()
 
 
 def _picture(raw, asset):
@@ -620,18 +666,42 @@ def _picture(raw, asset):
         if asset.kind == "png":
             require(image.format == "PNG" and raw[24] == 8 and raw[25] in (2, 6) and raw[28] == 0)
             offset = 8
+            chunks = set()
             while offset < len(raw):
                 n = int.from_bytes(raw[offset:offset+4], "big")
-                require(raw[offset+4:offset+8] in (b"IHDR", b"IDAT", b"IEND", b"sRGB", b"gAMA", b"cHRM"))
+                name = raw[offset+4:offset+8]
+                require(n <= len(raw)-offset-12)
+                require(name in (b"IHDR", b"IDAT", b"IEND", b"sRGB", b"gAMA", b"cHRM"))
+                require(name == b"IDAT" or name not in chunks)
+                require(b"IDAT" not in chunks or name in (b"IDAT", b"IEND"))
+                require(zlib.crc32(raw[offset+4:offset+8+n]) ==
+                        int.from_bytes(raw[offset+8+n:offset+12+n], "big"))
+                chunks.add(name)
                 offset += n+12
-                if raw[offset-n-8:offset-n-4] == b"IEND":
+                if name == b"IEND":
+                    require(n == 0 and b"IDAT" in chunks)
                     break
             require(offset == len(raw) and raw[-8:-4] == b"IEND")
         else:
             require(image.format == "JPEG" and image.mode in ("L", "RGB") and not image.info.get("progressive")
-                    and image.bits == 8 and raw.find(b"\xff\xd9") == len(raw)-2)
+                    and image.bits == 8 and "comment" not in image.info and raw.find(b"\xff\xd9") == len(raw)-2)
             require(all(label == "APP0" and data.startswith(b"JFIF\0") and len(data) == 14
                         and data[-2:] == b"\0\0" for label, data in image.applist))
+            # A sequential extended frame is not baseline, even at 8 bits.
+            # Walk the marker lengths so image payload bytes never act as markers.
+            offset = 2
+            while offset < len(raw):
+                require(raw[offset] == 255 and offset+4 <= len(raw))
+                if raw[offset+1] == 255:
+                    offset += 1
+                    continue
+                if raw[offset+1] == 0xc0:
+                    break
+                require(raw[offset+1] in (0xe0, 0xdb, 0xc4, 0xdd))
+                size = int.from_bytes(raw[offset+2:offset+4], "big")
+                require(size >= 2)
+                offset += 2+size
+            require(offset < len(raw))
         image.thumbnail((1280, 1280))
         output = io.BytesIO()
         image.convert("RGBA" if image.mode == "RGBA" else "RGB").save(output, "PNG")

@@ -96,6 +96,7 @@ jobs:
           npm install --no-save --ignore-scripts --package-lock=false playwright@1.58.0
           python -m playwright install chromium
           node tests/protection_ui_r7.mjs
+          node tests/gnm_install_ui_r7.mjs
           node tests/private_client_ui_r7.mjs
           python tests/private_display_r7.py
           python tests/private_flow_r7.py

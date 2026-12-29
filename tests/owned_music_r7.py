@@ -70,7 +70,9 @@ class Copy:
                      retained_corrections=self.corrections)
 
 
-def issue(rate=44100, channels=2, variable=False, seconds=17, *, states=(), edit=lambda *_: None):
+def issue(rate=44100, channels=2, variable=False, seconds=17, *, states=(), edit=lambda *_: None,
+          prepare=lambda *_: None, change_grant=lambda *_: None, change_updates=lambda *_: None,
+          change_plain=lambda raw: raw, change_fact=lambda *_: None):
     """Ephemeral publisher, personal owner and two wrappers for one recording."""
     signers = {role: Ed25519PrivateKey.generate() for role in ("root", "publisher", "distribution", "purchase", "evidence")}
     keys = {role: sk.public_key().public_bytes_raw() for role, sk in signers.items()}
@@ -108,6 +110,7 @@ def issue(rate=44100, channels=2, variable=False, seconds=17, *, states=(), edit
         fact_key, statement = new_id(), new_id()
         fact = [1, statement, issuer, edition, content, revision, audio, digest(mp3), None, None, None,
                 "declared", "mix", "Original", "declaration", "1.0", 120, ["Timing unknown"]]
+        change_fact(fact)
         raw = canonical(sign("evidence", "fact", fact))
         assets.append([fact_key, "fact", len(raw), digest(raw), None])
         storage.append([fact_key, 0, len(raw), [digest(raw)]])
@@ -123,9 +126,11 @@ def issue(rate=44100, channels=2, variable=False, seconds=17, *, states=(), edit
             signed = sign("evidence", "update", change)
             updates.append(signed)
             parent = digest(canonical(signed))
+    extensions = []
+    prepare(body, children, storage, chunks, extensions)
     edit(body, children, storage)
     approval = sign("publisher", "edition", body)
-    directory = canonical([1, unit, root, children, approval, storage, []])
+    directory = canonical([1, unit, root, children, approval, storage, extensions])
     start = len(directory)+128
     size = start+sum(len(p)+16 for p in chunks)
     h = b"VP3M\r\n\x1a\n\x01\0\0\0"+code(len(directory)+16, 4)+code(size, 8)+ids["distribution"]+bytes(8)
@@ -134,17 +139,22 @@ def issue(rate=44100, channels=2, variable=False, seconds=17, *, states=(), edit
     index = box.encrypt(bytes(12), directory, b"VP3/1/index"+h)
     seal = signers["distribution"].sign(b"VP3/1/seal"+h+index)
     binding = digest(h+index+seal)
-    factory = h+index+seal+b"".join(box.encrypt(code(j, 12), p, b"VP3/1/block"+binding+code(j, 4)+code(len(p), 4))
-                                    for j, p in enumerate(chunks, 1))
+    # Stream into a single buffer even for the 256 MiB boundary rehearsal.
+    factory = io.BytesIO()
+    factory.write(h+index+seal)
+    for j, p in enumerate(chunks, 1):
+        factory.write(box.encrypt(code(j, 12), p, b"VP3/1/block"+binding+code(j, 4)+code(len(p), 4)))
     private = X25519PrivateKey.generate()
     pk = private.public_key().public_bytes_raw()
     recipient = digest(canonical(["VP3/1/holder", unit, holder, 1, pk]))
-    grant = canonical(sign("purchase", "license", [1, new_id(), unit, root, edition, digest(canonical(approval)),
-                                                    binding, digest(factory), holder, 1, recipient, 3, 121, k]))
+    rights = [1, new_id(), unit, root, edition, digest(canonical(approval)),
+              binding, digest(factory.getbuffer()), holder, 1, recipient, 3, 121, k]
+    change_grant(rights)
+    grant = canonical(sign("purchase", "license", rights))
     prefix = b"VP3L\x01\0\0\0"
     hpke = HPKE.new(receiver_key=DH.import_x25519_public_key(pk), aead_id=HPKE.AEAD.AES256_GCM,
                     info=b"VP3/1/license"+binding)
-    payload = (code(len(grant), 4)+grant).ljust(65480, b"\0")
+    payload = change_plain((code(len(grant), 4)+grant).ljust(65480, b"\0"))
     envelope = prefix+hpke.enc+hpke.seal(payload, auth_data=prefix+h)
     secret = rand(32)
     a = b"VP3B\x01\0\0\0"+rand(12)
@@ -155,13 +165,57 @@ def issue(rate=44100, channels=2, variable=False, seconds=17, *, states=(), edit
         prefix = b"VP3U\x01\0\0\0"
         box = HPKE.new(receiver_key=DH.import_x25519_public_key(pk), aead_id=HPKE.AEAD.AES256_GCM,
                        info=b"VP3/1/update"+binding)
-        timeline = canonical([1, binding, list(reversed(updates))+[updates[0]]])
+        history = list(reversed(updates))+[updates[0]]
+        change_updates(history, lambda row: sign("evidence", "update", row))
+        timeline = canonical([1, binding, history])
         corrections = prefix+box.enc+box.seal(timeline, auth_data=prefix+h)
-    return Copy(factory+envelope, backup, base64.urlsafe_b64encode(secret).rstrip(b"="),
+    factory.write(envelope)
+    return Copy(factory.getvalue(), backup, base64.urlsafe_b64encode(secret).rstrip(b"="),
                 keys["root"], trust, start, corrections)
 
 
 class ReaderTest(unittest.TestCase):
+    def test_undecodable_signed_frame_stops_both_occurrences(self):
+        def corrupt(body, children, storage, parts, extensions):
+            # Headers and reservoir are intact, but the side info is malformed.
+            # Keep both hashes valid to exercise the actual decoder.
+            parts[0] = parts[0][:6]+bytes([255])*30+parts[0][36:]
+            body[8][0][3] = digest(parts[0])
+            storage[0][3] = [digest(parts[0])]
+        book = issue(seconds=1, prepare=corrupt).open()
+        self.assertEqual(book.damaged, {book.audio(0).name})
+        for occurrence in (0, 1):
+            with self.assertRaisesRegex(ValueError, "damaged_track"):
+                next(book.pcm(occurrence))
+        self.assertIn("Private", book._small(book.assets[book.tracks[1][8][0][3]]))
+
+    def test_passive_image_constraints(self):
+        from PIL import Image
+        from types import SimpleNamespace
+        from app.services.vp3_reader_r7 import _picture
+        for kind in ("png", "jpeg"):
+            asset = SimpleNamespace(kind=kind, detail=[20, 15])
+            output = io.BytesIO()
+            Image.new("RGB", (20, 15), "red").save(output, kind.upper())
+            source = output.getvalue()
+            self.assertTrue(_picture(source, asset).startswith(b"\x89PNG"))
+            cases = [source+b"hidden"]
+            if kind == "png":
+                cases.append(source[:-1]+bytes([source[-1] ^ 1]))
+            else:
+                cases.append(source[:2]+b"\xff\xfe\x00\x06test"+source[2:])
+                cases.append(source.replace(b"\xff\xc0", b"\xff\xc1", 1))
+            for bad in cases:
+                with self.assertRaises((ValueError, OSError)):
+                    _picture(bad, asset)
+
+    def test_release_and_tab_language_tags(self):
+        from app.services.vp3_reader_r7 import _language
+        for tag in ("es-419", "zh-Hant-TW", "de-CH-1901", "i-ami", "en-US-u-ca-gregory", "x-home"):
+            _language(tag)
+        for tag in ("a", "x", "en-us-us", "en-x", "en-a", "en-a-ca-a-ua", "en-abcde-ABCDE"):
+            self.assertRaises(ValueError, _language, tag)
+
     def test_signed_release_history(self):
         signer = Ed25519PrivateKey.generate()
         root = signer.public_key().public_bytes_raw()
@@ -287,6 +341,57 @@ class ReaderTest(unittest.TestCase):
 
 
 class OutputTest(unittest.TestCase):
+    def test_selection_waits_for_one_frame_even_without_scheduler_yield(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        import time
+        from types import SimpleNamespace
+        from app.services import owned_music_r7 as music
+
+        started = threading.Event()
+        release = threading.Event()
+        frames = []
+
+        class PacingSink:
+            def __init__(self, *_):
+                pass
+
+            def write(self, _):
+                frames.append(play.index)
+                started.set()
+                if len(frames) == 1:
+                    release.wait(3)
+                time.sleep(.01)
+
+            def close(self):
+                pass
+
+        play = music.Player(PacingSink)
+        self.addCleanup(play.close)
+        token = play.install(issue(seconds=2).open(), "")["ticket"]
+        # A busy Windows runner can immediately schedule the same audio
+        # thread again. The waiting command must still get the next turn.
+        with patch.object(music, "time", SimpleNamespace(sleep=lambda _: None)), ThreadPoolExecutor(1) as pool:
+            play.act(token, "play")
+            try:
+                self.assertTrue(started.wait(2))
+                change = pool.submit(play.act, token, "select", 1)
+                until = time.monotonic() + 2
+                while time.monotonic() < until:
+                    with play.lock._gate:
+                        if play.lock._queue:
+                            break
+                    time.sleep(.001)
+                else:
+                    self.fail("Selection never queued")
+            finally:
+                release.set()
+            self.assertEqual(change.result(1)["track"], 1)
+            play.act(token, "pause")
+            self.assertEqual(frames.count(0), 1)
+            self.assertEqual(play.index, 1)
+            self.assertTrue(play.status()["sample"] < play.status()["length"])
+
     def test_61_seconds_mic_call_duck_replay_and_device_loss(self):
         from app.services import device_audio
         from app.services.owned_music_r7 import Player

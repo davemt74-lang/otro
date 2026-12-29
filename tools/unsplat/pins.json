@@ -1,0 +1,20 @@
+{
+  "blender": "4.3.2",
+  "connector": null,
+  "files": {
+    "/usr/bin/blender": "0dfe9af0f3e67643ecf15327fa5e14e7315f61d1a81afdcafe76a71b1918e2b4",
+    "/usr/bin/bwrap": "573236e5328ac2ebb08f59ae3a9805b4f8d12bdef14be8af4450d5463294985f",
+    "app/services/studio04_fit.py": "aedd0eaa881f63f7803e4d5933c1aa204d0c100d0c426d2892b6c2da53a2b439",
+    "tools/unsplat/build_scene.py": "37478e47eca615de8488598530caac62cf19f7a309760bef30801e1a9c5c69e0",
+    "tools/unsplat/export_edit_scene.py": "0ef176965546810129455f38649b4700beb6654301fa509c46c914936e68776d",
+    "tools/unsplat/fit_worker.py": "b0513694e781915b6e3fc7fa42b4fb79259e9c1c4190171a937f1a42f6173c9d"
+  },
+  "numpy": "1.26.4",
+  "opencv": "4.10.0.84",
+  "provider": null,
+  "review": {
+    "modules/ddd-studio-review-v1.css": "1e90a9c4acb8a325d89149c2c06a46760ad4d6ff1d72a8e7afd3bdec1b1907f0",
+    "modules/ddd-studio-review-v1.js": "aa0528a91079aa9be72932b5d1643b8e877a617b7969869365dee50c53e2266d"
+  },
+  "upstream": "bhqanhuit/unsplat@dbffbe4878eed90f3f2655362b10a21e1abb923e"
+}

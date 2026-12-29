@@ -71,12 +71,12 @@ def _summary():
         store = _live_store()
         if store is None:
             return view | {"state":"unprotected", "level":"unconfigured", "pending":False}, local
-        with storage._open(store.control) as db:
+        with storage._open(store.control, recover=True) as db:
             state = store._state(db)
             if state["rehearsal"]:
                 return view, local
             box = _mail(store, db, state)
-            ready = not state["paused"] and not state["intent"]
+            ready = not state["paused"] and not storage.unfinished(state)
             copies = 0
             for member in store._readable(state):
                 try:
@@ -87,12 +87,11 @@ def _summary():
                         copies += 1
                 except UNAVAILABLE:
                     ready = False
-            # No qualified hardware in this phase. A readable local member
-            # confirms only the current logical copy.
+            # Copy counts alone cannot certify a physical installation.
             level = state["level"]
             view.update(state="unprotected" if ready and level=="local" else "verification_required",
                         level=level, copies=copies, required=storage.LEVELS[level],
-                        pending=bool(state["intent"] or state.get("held")))
+                        pending=bool(storage.unfinished(state) or state.get("held")))
             recovery = state.get("recovery") or (state.get("recovery_history") or [{}])[-1]
             if recovery:
                 local["repair"]={k:recovery.get(k) for k in ("phase","copied","essential_ms","writes_ms","rebuild_ms")}
@@ -197,7 +196,7 @@ def request_check(action, ticket):
         state = store._state(db)
         box = _mail(store,db,state)
         now = int(time.time())
-        if (state["rehearsal"] or state["paused"] or state["intent"] or not _active(box,now)
+        if (state["rehearsal"] or state["paused"] or storage.unfinished(state) or not _active(box,now)
                 or box.get("busy") or box.get("request") or ticket not in _tickets(box, now)):
             raise storage.Refused("worker_unavailable")
         box.update(request={"action":action, "issued":now, "id":ticket}, tickets={})
@@ -227,7 +226,7 @@ class OwnerWatch:
             if (state["rehearsal"] or state["paused"] or _active(box,now)
                     or (box.get("busy") and 0 <= now-box["seen"] < 360)):
                 raise storage.Refused("watch_unavailable")
-            if state["intent"]:
+            if storage.unfinished(state):
                 raise storage.PendingSave("unfinished_save")
             _write(self.store,db,{"authority":_binding(state), "watch":self.identity,
                                   "seen":now, "online":True, "busy":True})
@@ -243,7 +242,7 @@ class OwnerWatch:
         # Idle polls never rewrite the witness. The capability expires on
         # restart or a generation / permission change. No delayed replay.
         now = int(time.time())
-        with storage._open(self.store.control) as db:
+        with storage._open(self.store.control, recover=True) as db:
             _, box = self._current(db)
             if not due and not box.get("request") and 0 <= now-box["seen"] < 7:
                 return None
@@ -263,7 +262,7 @@ class OwnerWatch:
             # A normal save commits its intent before publishing the record.
             # Do not consume a request, renew proof or move the scheduled
             # deadline during that gap. A stranded intent expires the watch.
-            if state["intent"] and (due or box.get("request")):
+            if storage.unfinished(state) and (due or box.get("request")):
                 return None
             request = box.pop("request", None)
             if request and not 0 <= now-request["issued"] < LIFETIME:
@@ -285,11 +284,11 @@ class OwnerWatch:
     def run_action(self, action):
         if action not in _ACTIONS:
             raise storage.Refused("unknown_action")
-        with storage._open(self.store.control) as db:
+        with storage._open(self.store.control, recover=True) as db:
             state, box = self._current(db)
             if not box.get("busy") or not 0 <= int(time.time()) - box.get("issued",box["seen"]) < LIFETIME:
                 raise storage.Refused("inactive_request")
-            if state["intent"]:
+            if storage.unfinished(state):
                 raise storage.PendingSave("unfinished_save")
             before = state["head"]
         result = None

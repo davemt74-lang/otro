@@ -122,8 +122,13 @@ class CheckpointJob:
                 or (store.status()["rehearsal"] and not self.rehearsal)):
             raise HistoryError("Wrong live store or owner.")
         history, previous = self._load(initialize=initialize)
-        with storage._open(store.control) as db:
-            verify_order(store._state(db),previous)
+        with storage._open(store.control, recover=True) as db:
+            state = store._state(db)
+            verify_order(state, previous)
+            if "disk" in state:
+                from . import protected_disks_r7 as disks
+                disks.inspect([store.control, *(Path(m["path"]) for m in state["members"]),
+                               self.history, self.kits])
         if previous and self.incoming.exists() and previous == self._open_candidate():
             history = self._promote(previous)
         covered = int(clock())

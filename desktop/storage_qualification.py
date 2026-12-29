@@ -20,12 +20,14 @@ $ErrorActionPreference = 'Stop'
 $parts = @(Get-Partition)
 $volumes = @(Get-Volume)
 $physical = @(Get-PhysicalDisk | ForEach-Object {
+    $advanced = $null
+    try { $advanced = Get-StorageAdvancedProperty -PhysicalDisk $_ -ErrorAction Stop } catch {}
     [PSCustomObject]@{
         UniqueId=$_.UniqueId; Serial=$_.SerialNumber; Model=$_.Model; Firmware=$_.FirmwareVersion
         Size=$_.Size; Bus=[string]$_.BusType; Status=[string]$_.HealthStatus
         Operational=@($_.OperationalStatus | ForEach-Object { [string]$_ })
         Location=$_.PhysicalLocation; Enclosure=$_.EnclosureNumber; Slot=$_.SlotNumber
-        PowerProtected=$_.IsPowerProtected; WriteCache=$_.IsWriteCacheEnabled; CanPool=$_.CanPool
+        PowerProtected=$advanced.IsPowerProtected; WriteCache=$advanced.IsDeviceCacheEnabled; CanPool=$_.CanPool
     }
 })
 $spaces = @{}

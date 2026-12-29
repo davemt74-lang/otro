@@ -166,7 +166,7 @@ export async function mountPrivateClient(host){
     pending??=Object.freeze({operation:draft,text});
     clearMessage();
     void run('chat.save',pending,result=>{
-      if(result.operation!==pending.operation||!['saved_locally','pending'].includes(result.status)||
+      if(result.operation!==pending.operation||!['saved_locally','saved_protected','pending'].includes(result.status)||
          (result.revision!==undefined&&!positive(result.revision)))fail();
       if(result.status==='pending')return status('Save unconfirmed. Keep this reference and retry the same message.');
       if(!positive(result.revision))fail();
@@ -175,7 +175,7 @@ export async function mountPrivateClient(host){
       el('savedId').textContent=saved.operation;el('savedReference').hidden=false;
       el('draftId').textContent='';el('draftReference').hidden=true;
       draft=pending=null;el('text').value='';
-      status('Saved locally on HomeServer.');
+      status(result.status==='saved_protected'?'Saved and verified on two HomeServer drives.':'Saved locally on HomeServer.');
     });
   }
   function read(ref){

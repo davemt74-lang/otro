@@ -1,6 +1,7 @@
 """A single private PC output. No dependency on catalog, Chat or control leases."""
 from __future__ import annotations
 
+from collections import deque
 from secrets import token_urlsafe
 import threading
 import time
@@ -42,11 +43,50 @@ class Speaker:
             self.stream.close()
 
 
+class _FrameLock:
+    """Reentrant FIFO access to the player at audio-frame boundaries.
+
+    A blocking output write owns its frame until it completes. A waiting
+    selection, pause or microphone hold must run before the playback thread
+    can take the next frame, even when the scheduler ignores sleep(0).
+    """
+
+    def __init__(self):
+        self._gate = threading.Condition()
+        self._owner = None
+        self._depth = 0
+        self._queue = deque()
+
+    def __enter__(self):
+        thread = threading.get_ident()
+        with self._gate:
+            if self._owner != thread:
+                ticket = object()
+                self._queue.append(ticket)
+                try:
+                    self._gate.wait_for(lambda: self._owner is None and self._queue[0] is ticket)
+                except BaseException:
+                    self._queue.remove(ticket)
+                    self._gate.notify_all()
+                    raise
+                self._queue.popleft()
+                self._owner = thread
+            self._depth += 1
+        return self
+
+    def __exit__(self, *_):
+        with self._gate:
+            self._depth -= 1
+            if not self._depth:
+                self._owner = None
+                self._gate.notify_all()
+
+
 class Player:
     """Use-once session. This process owns progress, including during a page refresh."""
     def __init__(self, output=Speaker):
         self.output = output
-        self.lock = threading.RLock()
+        self.lock = _FrameLock()
         self.album = self.sink = self.decoder = self.thread = None
         self.ticket = ""
         self.holds = set()

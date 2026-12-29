@@ -10,6 +10,8 @@
     denied: 'Open Music from the local HomeServer owner session.',
     loading: 'Another copy is being checked.',
     unsupported: 'This file needs a different reader.',
+    invalid_root: 'The file or its license failed verification. Keep the original and check another copy.',
+    incomplete: 'This copy is incomplete. Only verified tracks and extras are available.',
     locked: 'Check the listener backup and its unlock secret.',
     stale: 'The listener changed. Refresh Music to reconnect.',
     output_uncertain: 'Output changed or stopped. Choose a position and press Play to continue.',
@@ -95,8 +97,10 @@
       const data = await request({action:'describe',ticket:next.ticket,track:next.track});
       el('artist').textContent = data.artist;
       el('release').textContent = data.title;
-      el('details').textContent = 'Edition approved ' + new Date(1000*data.approved).toLocaleDateString() +
-        (data.gap ? ' · Recording evidence incomplete.' : ' · Checked locally.');
+      el('details').textContent = [data.edition, data.released, data.language, data.explicit && 'Explicit',
+        'Edition approved ' + new Date(1000*data.approved).toLocaleDateString(),
+        data.gap && 'Recording evidence incomplete.', next.incomplete ? reasons.incomplete : 'Checked locally.'
+      ].filter(Boolean).join(' · ');
       for (const fact of data.evidence) {
         const intervals = fact.scope?.map(([a,b]) => a + '–' + b).join(', ') || 'Timing unknown';
         const row = document.createElement('p');
@@ -112,13 +116,14 @@
       });
       el('tracks').replaceChildren(...options);
       el('tracks').value = next.track;
+      for (const id of ['play','back','loop','seek']) el(id).disabled = !data.tracks[next.track].enabled;
       if (data.cover) el('tabs').append(button('Cover', () => show('cover')));
       if (data.description) el('tabs').append(button('About', () => show('description')));
       data.tabs.forEach((label, i) => el('tabs').append(button(label, () => show(i))));
       el('content').textContent = pairs(data.custom);
       el('open').hidden = true;
       el('active').hidden = false;
-      note(next.incomplete ? reasons.damaged_track : 'Unlocked for this session · PC output only');
+      note(next.incomplete ? reasons.incomplete : 'Unlocked for this session · PC output only');
     }
     if (next.reason || state?.reason) note(reasons[next.reason] || 'Unlocked for this session · PC output only');
     state = next;
@@ -161,7 +166,8 @@
     const media = el('media').files[0], backup = el('backup').files[0];
     const secret = el('secret').value;
     event.target.reset();
-    if (backup.size > 512 || !backup.size || media.size > 268435456 || !/^[A-Za-z0-9_-]{43}$/.test(secret))
+    if (!media.size || media.size > 268435456) return note(reasons.invalid_root);
+    if (backup.size > 512 || !backup.size || !/^[A-Za-z0-9_-]{43}$/.test(secret))
       return note(reasons.locked);
     note('Checking the license and protected audio…');
     run(new Blob([new Uint8Array([backup.size >> 8, backup.size & 255]), secret, backup, media]), true);

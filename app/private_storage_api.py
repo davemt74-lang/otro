@@ -28,7 +28,18 @@ def _existing(path: Path) -> bool:
         return False
 
 
-def _local(initialize=False):
+def _local(initialize=False, *, protected_paths=None, retained_key=None):
+    # Only the offline owner command provides paths or recovery material.
+    protected = protected_paths is not None
+    if protected:
+        if (not initialize or type(retained_key) is not bytes or len(retained_key) != 32
+                or len(set(retained_key)) < 12 or len(protected_paths) != 2):
+            raise storage.Refused("independent_key_required")
+        from .services import protected_disks_r7 as disks
+        disks.bind(settings.data_dir, protected_paths)
+        for path in protected_paths:
+            if any(path.iterdir()):
+                raise storage.Refused("requires_empty_location")
     root = settings.data_dir / "private-r7"
     secret = settings.data_dir / "security" / "private-storage-r7.key"
     storage._safe(settings.data_dir, directory=True)
@@ -39,8 +50,9 @@ def _local(initialize=False):
         storage._safe(secret.parent, directory=True)
         root.mkdir(mode=0o700)
         (root / "authority").mkdir(mode=0o700)
-        (root / "records").mkdir(mode=0o700)
-        key = secrets.token_bytes(32)
+        if not protected:
+            (root / "records").mkdir(mode=0o700)
+        key = retained_key if protected else secrets.token_bytes(32)
         # Independent of the bootstrap key. Loss or failed unlock is never
         # interpreted as permission to provision a replacement.
         encoded = owner_secret._protect_windows(key) if os.name == "nt" else key
@@ -50,7 +62,10 @@ def _local(initialize=False):
             stream.flush()
             os.fsync(stream.fileno())
         store = storage.PrivateStore(root / "authority","local_owner",key)
-        store.initialize([root / "records"])
+        if protected:
+            store.initialize(protected_paths, level="protected")
+        else:
+            store.initialize([root / "records"])
         return store
     if not _existing(root) and not _existing(secret):
         return None
@@ -142,7 +157,7 @@ def _dispatch(payload):
     if action not in {"save","delete"}:
         raise storage.Refused("unknown_action")
     _shape(payload,("action","operation","kind","record","profile","prior","generation","permission","level","data"))
-    if payload["level"] != "local":
+    if payload["level"] not in ("local","protected"):
         return {"status":"pending","retain_source":True,"reason":"physical_qualification_required"}
     kind, record, data = payload["kind"],payload["record"],payload["data"]
     if kind not in ("turn","pose","fit"):
@@ -153,7 +168,7 @@ def _dispatch(payload):
         _shape(data,())
     receipt = store.save(operation=payload["operation"],record=record,kind=kind,profile=payload["profile"],
                          actor="local_owner",generation=payload["generation"],permission=payload["permission"],
-                         prior=payload["prior"],data=data,delete=action=="delete")
+                         prior=payload["prior"],data=data,delete=action=="delete",required_level=payload["level"])
     return receipt
 
 

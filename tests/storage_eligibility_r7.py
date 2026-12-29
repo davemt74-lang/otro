@@ -153,7 +153,7 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(commands, {
             "Get-PhysicalDisk", "Get-Disk", "Get-VirtualDisk", "Get-Partition", "Get-Volume",
             "Get-CimInstance", "Get-CimAssociatedInstance", "Select-Object", "ConvertTo-Json",
-            "Where-Object", "ForEach-Object",
+            "Where-Object", "ForEach-Object", "Get-StorageAdvancedProperty",
         })
 
     def test_qualification_is_offline_only_and_never_reads_secrets(self):

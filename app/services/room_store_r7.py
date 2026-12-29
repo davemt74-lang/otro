@@ -155,7 +155,7 @@ class RoomStore:
                and owner_confirmed is True and type(actions) is frozenset and actions
                and actions <= _ACTIONS and type(seconds) is int and 0 < seconds <= 300)
         _id(site)
-        with storage._open(self.store.control) as db:
+        with storage._open(self.store.control, recover=True) as db:
             state = self.store._state(db)
             _check(scope.profile not in state["revoked"])
         # A writer holds _guard through SQLite commit. Never wait for it with
@@ -208,12 +208,14 @@ class RoomStore:
 
     def _view(self, access, action):
         _check(self._allowed(access, action))
-        with storage._open(self.store.control) as db:
+        with storage._open(self.store.control, recover=True) as db:
             state = self.store._state(db)
             _check(_writer(state) == access.writer and access.scope.profile not in state["revoked"])
             self.store._guard_view(state)
             current = state["latest"].get(self.record(access))
             if current:
+                if current["operation"] == state.get("confirmation_due", {}).get("operation"):
+                    raise Unavailable("room_confirmation_pending")
                 _check(current["kind"] == "room" and current["profile"] == access.scope.profile)
         # Release the shared SQLite lock before the second permission check.
         _check(self._allowed(access, action))

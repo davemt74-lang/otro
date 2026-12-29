@@ -124,8 +124,11 @@ def status():
                 _repair(box,db,index)
                 if index["latest"]:
                     job=_public(_get(box,db,index["latest"]))
-                    if job["id"] in _live and job["state"] not in INFLIGHT:
-                        job["state"]="finishing"
+                    if job["id"] in _live:
+                        if job["state"] not in INFLIGHT:
+                            job["state"]="finishing"
+                        else:
+                            job.update(_live[job["id"]][2])
     for plan in plans:
         current=index["active"].get(plan["pack"])
         plan["active"]=current and {k:current[k] for k in ("generation","version","verified","revision")}
@@ -204,13 +207,24 @@ def _work(row, plan, current, payload, revoked):
     destination=None
     published=False
     try:
-        def progress(n):
+        # Byte and CPU progress are local-only and ephemeral. Only complete,
+        # checksum-verified items advance the durable byte count.
+        def report(**fields):
+            with _guard:
+                require(not revoked.is_set(),"canceled")
+                _live[key][2].update(fields)
+        def progress(n,*,received=None,phase=None):
+            if received is not None or phase:
+                report(received=n if received is None else received,phase=phase or "downloading")
+                return
             with _guard,storage._open(box.control,write=True) as db:
                 live=_get(box,db,key)
                 require(live["state"] in INFLIGHT and live["claim"]==row["claim"],"canceled")
                 live.update(bytes=n,state="running")
                 _put(box,db,key,live)
         progress(0)
+        if task=="install":
+            report(phase="downloading",received=0)
         deadline=time.monotonic()+max(0,row["deadline"]-time.time())
         kind="install" if task in ("install","remove") else task
         with budget.reserve(kind,memory=row["memory"],disk=row["disk"]) as capacity:
@@ -233,7 +247,13 @@ def _work(row, plan, current, payload, revoked):
                 identity=storage._safe(candidate,directory=True)
                 destination=candidate
                 stamp=packs.stage(destination,plan,check,progress)
-                sample=packs.run(destination,row["pack"],"verify",{},check)
+                check()
+                report(phase="verifying",received=plan["download"],step=0)
+                def checkpoint(step,total):
+                    report(step=step,steps=total)
+                sample=packs.run(destination,row["pack"],"verify",{},check,progress=checkpoint)
+                check()
+                report(phase="rechecking")
                 require(stamp==packs.fingerprint(destination,check),"sample_modified_install")
             elif task=="remove":
                 sample={}
@@ -265,19 +285,20 @@ def _work(row, plan, current, payload, revoked):
                 _put(box,db,key,item)
     finally:
         payload.clear()
-        with _guard:
-            _live.pop(key,None)
         if destination and not published:
             # Interrupted or ambiguous commits must never lose the active tree.
             try:
                 with storage._open(box.control) as db:
-                    if (_get(box,db,_ACTIVE)["active"].get(row["pack"]) or {}).get("generation")==key:
-                        return
-                require(identity==storage._safe(destination,directory=True),"staging_changed")
-                import shutil
-                shutil.rmtree(destination)
+                    active=(_get(box,db,_ACTIVE)["active"].get(row["pack"]) or {}).get("generation")
+                if active!=key:
+                    require(identity==storage._safe(destination,directory=True),"staging_changed")
+                    import shutil
+                    shutil.rmtree(destination)
             except Exception:
                 pass
+        # A retry may claim the disk reserve only after staging cleanup.
+        with _guard:
+            _live.pop(key,None)
 
 
 def submit(request):
@@ -327,7 +348,7 @@ def submit(request):
         revoke=threading.Event()
         args=(row,plan,current,{k:v for k,v in payload.items() if k!="consent"},revoke)
         thread=threading.Thread(target=_work,args=args,name="gnm-local-job",daemon=True)
-        _live[key]=(revoke,thread)
+        _live[key]=(revoke,thread,{})
         try:
             thread.start()
         except BaseException:
@@ -381,7 +402,7 @@ def decide(action,key):
 def shutdown():
     with _guard:
         busy=list(_live.values())
-        for event,_ in busy:
+        for event,_,_ in busy:
             event.set()
-    for _,thread in busy:
+    for _,thread,_ in busy:
         thread.join(timeout=35)

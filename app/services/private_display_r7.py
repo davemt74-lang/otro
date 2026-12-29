@@ -197,7 +197,10 @@ class _Display:
                 require(action in self.claim["actions"] and type(body) is dict)
                 require(len(encode(body)) <= (65536 if action in ("chat.read","chat.save") else CONTROL_LIMIT))
                 await self._authorize()
-                response = await asyncio.wait_for(self.connection.request(action,body), timeout=_TIMEOUT)
+                # A protected commit includes a bounded local disk query.
+                # Revocation and the original session deadline still apply.
+                timeout = 17 if action == "chat.save" else _TIMEOUT
+                response = await asyncio.wait_for(self.connection.request(action,body), timeout=timeout)
                 await self._authorize()
                 require(type(response) is dict)
                 return response

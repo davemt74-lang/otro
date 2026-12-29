@@ -1,7 +1,7 @@
 """Local member replacement under a surviving, independently located authority.
 
 No network election, path supplied by a browser, deletion, in-place repair or
-rollback to an earlier point. Multi-member enrollments remain rehearsals.
+rollback to an earlier point. Live protected stores require separate device evidence.
 The service owns the SQLite write lease for each transition. A staged spare
 has no authority, even if a crash leaves a complete copy on it.
 """
@@ -115,9 +115,16 @@ class MemberRecovery:
         self._origin = None
 
     def _spare_ok(self, state, path, index, size):
-        _require(0 <= index < min(2,len(state["members"])) and
-                 callable(self.eligible) and self.eligible(path,state["level"],index) is True,
-                 "spare_not_qualified")
+        _require(0 <= index < min(2,len(state["members"])), "spare_not_qualified")
+        if "disk" in state:
+            from . import protected_disks_r7 as disks
+            if "spare" in state:
+                disks.check_mount(path, state["spare"]["disk"])
+            elif state.get("recovery", {}).get("phase") == "committed":
+                disks.verify(self.store.control, state)
+        else:
+            _require(callable(self.eligible) and self.eligible(path,state["level"],index) is True,
+                     "spare_not_qualified")
         _require(shutil.disk_usage(path).free >= _RESERVE + size, "spare_space")
 
     def approve(self, path: Path, *, generation, index, owner_confirmed):
@@ -127,7 +134,9 @@ class MemberRecovery:
             state = self.store._state(db)
             rec = state.get("recovery")
             _require(owner_confirmed is True and s._number(generation)==state["generation"]
-                     and type(index) is int and "spare" not in state
+                     and type(index) is int
+                     and ("spare" not in state or ("disk" in state and rec and rec["phase"]=="degraded"
+                                                  and index != state["spare"]["marker"]["index"]))
                      and (not rec or (rec["phase"]=="degraded" and rec["index"]==index))
                      and (not state["paused"] or rec), "approval_required")
             identity = s._safe(path,directory=True)
@@ -137,13 +146,23 @@ class MemberRecovery:
             if not state["rehearsal"]:
                 _require(identity[0] not in {state["control"][0],*(m["identity"][0] for m in state["members"])},
                          "separate_destination_required")
+            if "disk" in state:
+                from . import protected_disks_r7 as disks
+                binding = disks.spare_binding(self.store.control, state, index, path)
             self._spare_ok(state,path,index,0)
             marker = dict(vault=state["vault"],id=secrets.token_hex(16),index=index)
             with s._open(path,create=True) as target:
                 self.store._put(target,"member",s._json(marker))
             _require(identity==s._safe(path,directory=True),"spare_changed")
+            if "spare" in state:
+                # A preapproved target for the other slot cannot serve this
+                # failure. Preserve it and its marker without erasing anything.
+                state.setdefault("retired_spares", []).append(state.pop("spare"))
             state["spare"]=dict(path=str(path),identity=identity,marker=marker,
                                 file_id=s._safe(s._database(path),directory=False))
+            if "disk" in state:
+                state["spare"]["disk"] = binding
+                disks.flush(state["spare"])
             _put(self.store,db,state)
 
     def _elapsed(self, rec):
@@ -204,7 +223,7 @@ class MemberRecovery:
         return _point(job,original,int(self.clock()))
 
     def preview(self, job):
-        with s._open(self.store.control) as db:
+        with s._open(self.store.control, recover=True) as db:
             state=self.store._state(db)
             rec=state["recovery"]
             _require(rec["phase"]=="restricted", "no_replacement_needed")
@@ -281,6 +300,16 @@ class MemberRecovery:
                                           trusted_sha256=s._digest(anchor),now=int(self.clock()))
             if index!=2:
                 self._spare_ok(state,Path(state["members"][index]["path"]),index,0)
+            if "disk" in state:
+                from . import protected_disks_r7 as disks
+                for member in state["members"]:
+                    with self.store._member(member, write=True) as db:
+                        self.store._put(db, "committed-view", s._json(projection), mutable=True)
+                    disks.flush(member)
+                    with self.store._member(member) as db:
+                        _require(self.store._get(db, "committed-view") == s._json(projection),
+                                 "cutover_view_mismatch")
+                state.pop("confirmation_due", None)
             s._boundary("verified_cutover",index)
             duration=self._elapsed(rec)
             rec.update(phase="verified",revision=rec["revision"]+1,rebuild_ms=duration,
@@ -302,6 +331,11 @@ class MemberRecovery:
             self._approved_point(state,job)
         for item in [*self.store._readable(state),spare]:
             _inventory(self.store,state,item)
+        if "disk" in state:
+            from . import protected_disks_r7 as disks
+            _require(spare["disk"] == disks.spare_binding(self.store.control, state, index,
+                                                           Path(spare["path"])), "spare_changed")
+            disks.flush(spare)
         s._boundary("before_member_commit",index)
         rec["retired"]=state["members"][index]
         state["members"][index]=state.pop("spare")
@@ -327,13 +361,13 @@ class MemberRecovery:
         return self.status()
 
     def status(self):
-        with s._open(self.store.control) as db:
+        with s._open(self.store.control, recover=True) as db:
             state=self.store._state(db)
             rec=state.get("recovery") or (state.get("recovery_history") or [{}])[-1]
             public={k:rec.get(k) for k in ("incident","revision","phase","copied","essential_ms",
                                          "writes_ms","rebuild_ms","confirmed_losses")}
             public.update(generation=state["generation"],records=len(state["latest"]),
-                          writes_paused=state["paused"],pending=len(state.get("held",{}))+int(bool(state["intent"])),
+                          writes_paused=state["paused"],pending=len(state.get("held",{}))+int(s.unfinished(state)),
                           zero_loss_certified=False)
             return public
 

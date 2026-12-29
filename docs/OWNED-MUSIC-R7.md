@@ -26,3 +26,27 @@ Before shipping, validate a second reader against the same files, verify the Win
 Run `python tests/owned_music_r7.py` with the repository dependencies. It creates fresh keys and local signal markers in memory. It tests signed personal copies, role and recipient failure, encrypted backup, corrections, corrupted assets, repeated occurrences, seeking, native interruptions, stale controls, restored media indexes and the authenticated API.
 
 Run `python tests/owned_music_browser_r7.py` with Chromium installed for Playwright. This uses an isolated loopback port and a disposable identity. The test checks missing trust, explicit unlock, tab refresh, closing and zero external requests. Both rehearsals use simulated audio devices. The measured bytes are the input to the output adapter.
+
+## Reader qualification
+
+The reader now checks every MPEG packet through the decoder before enabling
+a track. The pass is streaming and covers the first and last trimmed frames.
+A bad recording disables every occurrence referencing it. Independently
+verified extras can still open. The player checks image dimensions, PNG
+chunk checksums, JPEG baseline markers, private comments and language tag
+syntax. It distinguishes a rejected signed grant from a listener unlock
+failure. None of those statuses activates a production trust root.
+
+Run `python tests/owned_music_limits_r7.py` for the separate staging
+rehearsal, also included in `scripts/check_r7_qualification.py`. Allow at
+least 600 MiB free in the temporary directory. Each 64 MiB and 256 MiB
+personal copy carries genuine signed, encrypted MPEG silence. The suite
+interrupts a transfer one byte before completion, retries the original,
+seeks into the second occurrence, checks the last sample, then confirms
+that another open cannot replace the active session. It also refuses a
+declared 256 MiB plus one byte before receiving media.
+
+The paired VP3 source contains `tests/homeserver-vp3-cross-read-r7.py`.
+Run that comparison separately against this exact source. It needs Linux
+libmpg123 and both repositories. Its fixtures use temporary authorities and
+cannot certify a deployed store, sale or physical playback device.

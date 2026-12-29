@@ -4,6 +4,18 @@ import os
 import time
 import sys
 
+
+def observe_install(pack,start):
+    previous=None
+    def observe(job):
+        nonlocal previous
+        current=(job.get("phase",job["state"]),job.get("step",0))
+        if current!=previous:
+            print(pack,*current,"after",round(time.monotonic()-start,2),"s",flush=True)
+            previous=current
+    return observe
+
+
 if __name__=="__main__":
     assert os.name=="nt" and os.environ.get("GITHUB_ACTIONS")=="true"
     selected=("likeness",) if sys.argv[1:]==["--likeness"] else ("avatar","expression")
@@ -14,7 +26,7 @@ if __name__=="__main__":
         r=request(pack,"install")
         start=time.monotonic()
         assert dispatch(r)["state"]=="accepted"
-        result=wait(900)
+        result=wait(900,observe_install(pack,start))
         assert result["state"]=="completed",result
         assert dispatch(r)["state"]=="completed"
         print(pack,"verified",result["bytes"],"bytes",round(time.monotonic()-start,2),"s",flush=True)
