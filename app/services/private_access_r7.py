@@ -34,9 +34,11 @@ PURPOSE = {
     "camera.record":"recording", "camera.share":"sharing", "scene.report":"scene",
     "music.read":"playback", "recovery.verify":"recovery", "storage.restore":"restore",
     "storage.replace":"replace", "storage.unlock":"unlock",
+    "room.read":"room_view", "room.save":"room_retention", "room.delete":"room_deletion",
 }
 REMOTE = frozenset({"status.read","alerts.read","alerts.ack","chat.read","chat.save","playback.control"})
-LOCAL_ONLY = frozenset({"recovery.verify","storage.restore","storage.replace","storage.unlock","camera.enroll"})
+LOCAL_ONLY = frozenset({"recovery.verify","storage.restore","storage.replace","storage.unlock","camera.enroll",
+                        "room.read","room.save","room.delete"})
 ROLE = {
     "owner": frozenset(PURPOSE),
     "phone": REMOTE | {"camera.preview","pose.track","hands.track","pinch.control",

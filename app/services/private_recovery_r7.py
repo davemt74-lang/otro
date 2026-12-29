@@ -74,6 +74,7 @@ def _point(job, state, now):
     purchases or sessions from a kit. Missing live content blocks activation.
     """
     files = job.review(now=now)
+    _require("inventory.json" in files, "missing_recovery_inventory")
     inventory = json.loads(files["inventory.json"])
     _require(_bind(inventory)==_bind(state), "recovery_point_differs")
     values = {}
@@ -85,9 +86,12 @@ def _point(job, state, now):
         else:
             _require(s.PrivateStore._visible(state,r,now) and r["kind"]!="purchase",
                      "isolated_owner_review_required")
+            _require("records/"+name+".json" in files, "missing_recovery_record")
             record = json.loads(files["records/"+name+".json"])
             _require(record["receipt"]==r, "wrong_recovery_receipt")
             req = record["record"]
+            _require(all(f"files/{name}/{key}.bin" in files for key in record["links"]),
+                     "missing_recovery_attachment")
             req["files"] = {key:base64.b64encode(files[f"files/{name}/{key}.bin"]).decode("ascii")
                             for key in record["links"]}
         raw = s._json(req)
@@ -184,6 +188,8 @@ class MemberRecovery:
             intent = state["intent"]
             state.setdefault("held",{})[intent["operation"]]=dict(
                 generation=state["generation"],digest=intent["digest"])
+            if "room_binding" in intent:
+                state["held"][intent["operation"]]["room_binding"] = intent["room_binding"]
             state["intent"]=None
         state["paused"]=True
         state["generation"]+=1

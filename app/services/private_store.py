@@ -294,8 +294,19 @@ class PrivateStore:
         Operation keys are never regenerated on timeout. A second attempt must
         have the same bytes, author, permission, profile and expected revision.
         """
+        return self._submit(operation=operation, record=record, kind=kind, profile=profile, actor=actor,
+                            generation=generation, permission=permission, prior=prior, data=data,
+                            files=files, delete=delete, expires_at=expires_at, commit_guard=commit_guard)
+
+    def _submit(self, *, operation, record, kind, profile, actor, generation, permission, prior, data,
+                files, delete, expires_at, commit_guard, room_binding=None, room_stage=None):
+        # Only the local room adapter can provide a checked room request.
+        # Generic saves cannot write, replace or withdraw these records.
         files = {} if files is None else files
-        if (type(kind) is not str or kind not in KINDS or type(delete) is not bool or type(data) is not dict
+        room = room_binding is not None
+        if room and (kind != "room" or not callable(commit_guard) or expires_at is not None):
+            raise Refused("invalid_room_request")
+        if (type(kind) is not str or (not room and kind not in KINDS) or type(delete) is not bool or type(data) is not dict
                 or type(files) is not dict or len(files) > 64 or (delete and (files or data))):
             raise Refused("invalid_content")
         if actor != self.owner:
@@ -316,12 +327,12 @@ class PrivateStore:
             raise Refused("preserve_large_original")
         digest = _digest(raw)
         try:
-            return self._save(req, raw, digest, commit_guard)
+            return self._save(req, raw, digest, commit_guard, room_binding, room_stage)
         except (OSError, sqlite3.Error, Unavailable):
             return {"status":"pending", "operation":operation, "retain_source":True,
                     "reason":"storage_or_receipt_unverified"}
 
-    def _save(self, req, raw, digest, commit_guard=None):
+    def _save(self, req, raw, digest, commit_guard=None, room_binding=None, room_stage=None):
         op, name = req["operation"], req["record"]
         with _open(self.control, write=True) as db:
             state = self._state(db)
@@ -333,11 +344,12 @@ class PrivateStore:
                 # The owner must provide the identical source again under the
                 # current authority. Never reuse unconfirmed staged bytes.
                 original = req | {"generation":held["generation"]}
-                if _digest(_json(original)) != held["digest"] or req["kind"] == "purchase":
+                if (_digest(_json(original)) != held["digest"] or req["kind"] == "purchase"
+                        or held.get("room_binding") != room_binding):
                     raise Refused("reconcile_original_operation")
             old = state["receipts"].get(op)
             if old:
-                if old["digest"] != digest:
+                if old["digest"] != digest or old.get("room_binding") != room_binding:
                     raise Refused("operation_conflict")
                 return old
             if len(state["receipts"]) + len(state["abandoned"]) >= MAX_RECEIPTS:
@@ -356,6 +368,13 @@ class PrivateStore:
             if not current and (req["delete"] or len(state["latest"]) >= MAX_RECORDS):
                 raise Refused("no_record_or_capacity")
             pending = {"operation":op, "digest":digest}
+            if room_binding is not None:
+                pending["room_binding"] = room_binding
+                # Bind an interrupted attempt to its exact spool enrollment.
+                # A confirmed receipt instead identifies durable content so
+                # a fresh authorized session can look it up after recovery.
+                if room_stage is not None:
+                    pending["room_stage"] = room_stage
             if state["intent"] and state["intent"] != pending:
                 raise Refused("unfinished_operation")
             state["intent"] = pending
@@ -368,7 +387,8 @@ class PrivateStore:
             state = self._state(db)
             self._authorize(state, req)
             if op in state["receipts"]:
-                if digest != state["receipts"][op]["digest"]:
+                if (digest != state["receipts"][op]["digest"]
+                        or state["receipts"][op].get("room_binding") != room_binding):
                     raise Refused("operation_conflict")
                 return state["receipts"][op]
             if state["intent"] != pending:
@@ -381,6 +401,8 @@ class PrivateStore:
                            level=state["level"], vault=state["vault"], members=[m["marker"]["id"] for m in state["members"]],
                            status="rehearsal_verified" if state["rehearsal"] else "saved_locally")
             receipt["subject"] = current["subject"] if current else _subject(req)
+            if room_binding is not None:
+                receipt["room_binding"] = room_binding
             slot = op
             if held:
                 # An immutable, unconfirmed attempt can exist on a survivor.
@@ -508,7 +530,7 @@ class PrivateStore:
             state = self._state(db)
             self._guard_view(state)
             item = state["latest"].get(_identifier(record))
-            if (not item or item["profile"] != _identifier(profile)
+            if (not item or item["kind"] == "room" or item["profile"] != _identifier(profile)
                     or not self._visible(state, item,now)):
                 raise Refused("record_unavailable")
             return self._read(state, item),item
@@ -569,7 +591,7 @@ class PrivateStore:
             if (sequence, head) != (proof["sequence"], proof["head"]):
                 raise Unavailable("member_head_mismatch")
             for name, entry in proof["latest"].items():
-                if entry["kind"] == "purchase" or not self._visible(proof,entry,now):
+                if entry["kind"] in ("purchase", "room") or not self._visible(proof,entry,now):
                     continue
                 result[name] = json.loads(self._verified(db,entry))
         return result
