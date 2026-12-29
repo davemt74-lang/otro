@@ -341,6 +341,57 @@ class ReaderTest(unittest.TestCase):
 
 
 class OutputTest(unittest.TestCase):
+    def test_selection_waits_for_one_frame_even_without_scheduler_yield(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        import time
+        from types import SimpleNamespace
+        from app.services import owned_music_r7 as music
+
+        started = threading.Event()
+        release = threading.Event()
+        frames = []
+
+        class PacingSink:
+            def __init__(self, *_):
+                pass
+
+            def write(self, _):
+                frames.append(play.index)
+                started.set()
+                if len(frames) == 1:
+                    release.wait(3)
+                time.sleep(.01)
+
+            def close(self):
+                pass
+
+        play = music.Player(PacingSink)
+        self.addCleanup(play.close)
+        token = play.install(issue(seconds=2).open(), "")["ticket"]
+        # A busy Windows runner can immediately schedule the same audio
+        # thread again. The waiting command must still get the next turn.
+        with patch.object(music, "time", SimpleNamespace(sleep=lambda _: None)), ThreadPoolExecutor(1) as pool:
+            play.act(token, "play")
+            try:
+                self.assertTrue(started.wait(2))
+                change = pool.submit(play.act, token, "select", 1)
+                until = time.monotonic() + 2
+                while time.monotonic() < until:
+                    with play.lock._gate:
+                        if play.lock._queue:
+                            break
+                    time.sleep(.001)
+                else:
+                    self.fail("Selection never queued")
+            finally:
+                release.set()
+            self.assertEqual(change.result(1)["track"], 1)
+            play.act(token, "pause")
+            self.assertEqual(frames.count(0), 1)
+            self.assertEqual(play.index, 1)
+            self.assertTrue(play.status()["sample"] < play.status()["length"])
+
     def test_61_seconds_mic_call_duck_replay_and_device_loss(self):
         from app.services import device_audio
         from app.services.owned_music_r7 import Player
