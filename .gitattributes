@@ -7,3 +7,4 @@
 /app/services/studio04_fit.py text eol=lf
 /tests/studio04_grade.py text eol=lf
 /tests/studio04_render.py text eol=lf
+/app/services/studio05_pins.json text eol=lf

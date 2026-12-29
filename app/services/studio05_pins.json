@@ -1,0 +1,99 @@
+{
+  "assets": {
+    "phone-room-capture-v1.js": "02e132412de2050ff9961dd30e5d3edad8d773b5f491f3c71f327128de8f4dbe",
+    "phone-room-rehearsal-v1.css": "4bf8d8744d4cf58fa8e4e2fd9d515762b6dc3d672048e6edd2ac0ae3a9485803",
+    "phone-room-rehearsal-v1.js": "31c9393c260bd81ce0b6ec507b0003c09e371553efde6a5b0429de48be1f511e"
+  },
+  "frames": [
+    {
+      "masked": "5cca1ccfef0ca92eb111cffee42e07e0959902a8c926931bf82ed3019971a1f8",
+      "png": "8542d43eed039f8d2f58f0598db72384cdc27f2094f42df2a94fa69d626a2197",
+      "raw": "b9f58a86329c177644a627dc684fce5896375e1ee87e2d134b5bb98b7e9dae70",
+      "size": 78083
+    },
+    {
+      "masked": "23d50c64c18054fbbbec844780a81629d6f77d0ed3e9712a872625814ab797d8",
+      "png": "56be92c1bb4d6ed3449a3c9868b7c5d9ab57a16e5cae8964e3ff0d84bec0b5c3",
+      "raw": "427551e121215a72771ad70997ab88c93fbb61afa1b743d64ce8462ff90f82ce",
+      "size": 77390
+    },
+    {
+      "masked": "988fd4ccac6255e0ab66aa52a2b16d1e9ae4ba083e48bcddf769e4a5dbbba4cc",
+      "png": "67889d62f4adffe50c199c54b3b44657038a01ce8bebef844c300eb13e6ed9a0",
+      "raw": "97bf18d9c0c92c6234db30771c03f09c71293e32fb831b05b8ec05b9de0d4054",
+      "size": 72502
+    },
+    {
+      "masked": "23bfcf4ef82249471ef9de761b3ea6c3b96811a595091bd377bf050652e4fce4",
+      "png": "6d32f217d3f6ee9f64de91c9324b805ae877df23c7525379b076666abff85d96",
+      "raw": "edd2a1e7d66d14bed95700cc0ce79d7b82c1f504f30316b92cab05c214dd69f0",
+      "size": 64080
+    },
+    {
+      "masked": "36bcab462e2243db7a6875fb9f2c83a7caed240f99ad8155683bd7913a0b2776",
+      "png": "d2a9e26bdf4414b4c32d04245628d6a2f113311a1a309e0cb93bb2c77d6c16a6",
+      "raw": "7f13e30bb27d6a6a112020e511c5bdd94948bb1bcf005d89538178b1aac5ff26",
+      "size": 67362
+    },
+    {
+      "masked": "2256aa2921a96a79c8b2d6a71c57a2b95c684a41d1643571b5e6f2675eb84426",
+      "png": "c062f14330404e64d189563fd0e44eb56ea9e77424c9f440fb04e56775f8f376",
+      "raw": "184d3d11a34530e35a633b21bfd04a49916a6a090442e96471e045101afdbbcd",
+      "size": 65825
+    },
+    {
+      "masked": "0277bfdc863c219c3bf5b188feba49d2986278b209270de59f2fae3ae1881aab",
+      "png": "733bbfa4053f40cf7ddf441a7aa534703f16dc8347d1832916b5cb74f125304d",
+      "raw": "3f001982f21caa5bf288ee7ae7c2c5d298de11dad6b528301a0cd3b7302c6d99",
+      "size": 60405
+    },
+    {
+      "masked": "9ee890596436858b3a34f51b2c703809c061fbb25e0e34c3ff663578e10525a1",
+      "png": "9fad89664dafede369f63e39930c549f636fd23fc6ab655ce3d2c96c33750974",
+      "raw": "27e28fa35dc5a73f129b0fb5f6f9a2ef16ddd177cbb5504c2a567c4d5a61ebe5",
+      "size": 43734
+    },
+    {
+      "masked": "b6db45b5703d2fb3d504d69d1ecef9d319a8aa08a0861c491781dc7eb4dcd1d7",
+      "png": "2825547e0197fd661de69a98cb85319a2a7c00ff7f21761605ad4951051e1a7e",
+      "raw": "632d3dca812252c30dbd964e5184eba1165a67bb53dde32b1ddcac18cafad8b7",
+      "size": 47044
+    },
+    {
+      "masked": "8e32bb52a6c9d7744fa8e4f35ef70de6946babb2451b42b98445bc17d453dfbb",
+      "png": "04b1df87b256e875fc280ee0eb377e7ecc6c806ceb6821180c16280ca1132c50",
+      "raw": "5d947b7260e91697575e6612fbf70f0535c70103f83cdaf49be7259c928e939e",
+      "size": 50272
+    },
+    {
+      "masked": "f67fb9f2e152ca1ca8429a915a39e7ba3e5c348d184f7f0e499724ca9188564b",
+      "png": "3b6cf044c2865c4cd42c0090db0243bf7fc87a7417622286018eb4651c25660f",
+      "raw": "ea6b67e0d582a4a8cbb3f0a17af198681dde9236260a956f1e7a1aa286d72ccb",
+      "size": 69560
+    },
+    {
+      "masked": "15ad74e77443fe761442d0c8393f14da8974e148d7ff589685badb6a70870fab",
+      "png": "580dda75955887f98edafcf1f125e28e2cd4fdfb10d122a43e3be56543f47357",
+      "raw": "dde4b6303bae99d7d1d792731ef07d188ea7e4d936ebfa0a06c43c9571e6e2a9",
+      "size": 84762
+    },
+    {
+      "masked": "3399d17daf83712f4687ca9f9ed2972855cb49cb03c42c240fbcf059bf56fa56",
+      "png": "dc2137b05b4ed8d8e205dc99f1968b0b87404d849f456bbe5ae085e5d59e1e53",
+      "raw": "3291658ff92005c88a1c80252f3b06223db11b6aea07fee6128f06f5c9774a08",
+      "size": 77020
+    },
+    {
+      "masked": "317aad6b9ab67e30ced52c412e37c6e8c0d14f53fa74eddd4f95112a2d726ea2",
+      "png": "6a7f91fd06c15cd789d587ee80779909ee63f1537cd221a4997bd281494dd5a9",
+      "raw": "96818a7191da0ba52a6bebc9b19e4176624654959645075902d5e63a74b79d0b",
+      "size": 55442
+    },
+    {
+      "masked": "a49890cffb8ab60652efbd425573dd98c0fd90c4f2cbd7c3ea359f86840db00b",
+      "png": "8b8674ef10cda86019d0af040c85401094298a5e3d57d187d7bbfdea684b9e49",
+      "raw": "946bc27de0c5c2c9d01b6677a47960cbe69fbc3ebabaee00fcf319e4fd2be480",
+      "size": 65806
+    }
+  ]
+}
