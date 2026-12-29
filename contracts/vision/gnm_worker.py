@@ -259,7 +259,11 @@ def synthetic_portrait(head):
         draw.polygon(xy[triangles[i]].ravel().tolist(), fill=tuple(colors[i]))
     for x in (256, 384):
         draw.arc((x - 43, 237, x + 43, 267), 190, 350, fill="#634739", width=6)
-    return np.asarray(image, dtype=np.uint8)
+    # Leave space for the regressor's complete detection box. Its chin
+    # extent can fall outside the original raster even with a centered head.
+    framed = Image.new("RGB", (832, 832), "#c1c7cc")
+    framed.paste(image, (96, 96))
+    return np.asarray(framed, dtype=np.uint8)
 
 
 def single_subject(model, image):
@@ -382,7 +386,15 @@ def run():
 if __name__ == "__main__":
     try:
         print(run())
-    except Exception:
-        # Never forward file paths, image data, coefficients or native exception text.
-        print('{"ok":false}')
+    except Exception as exc:
+        # Report only a worker step and exception category. Never forward file
+        # paths, image data, coefficients or native exception text.
+        step = 0
+        trace = exc.__traceback__
+        while trace:
+            if trace.tb_frame.f_code.co_filename == __file__:
+                if trace.tb_frame.f_code.co_name != "require":
+                    step = trace.tb_lineno
+            trace = trace.tb_next
+        print(json.dumps({"ok":False, "step":step, "category":type(exc).__name__}))
         raise SystemExit(1) from None

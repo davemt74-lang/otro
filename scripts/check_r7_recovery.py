@@ -33,7 +33,7 @@ def check(name: str) -> tuple[str, bool]:
                    HOMESERVER_DATA_DIR=str(Path(root) / "isolated"))
         result = subprocess.run([sys.executable, "-B", str(ROOT / "tests" / (name + ".py"))],
                                 cwd=ROOT, env=env, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, timeout=360)
+                                stderr=subprocess.STDOUT, timeout=840 if name=="role_workload_r7" else 360)
         return result.stdout.decode("utf-8", errors="replace"), result.returncode == 0
 
 
@@ -54,10 +54,15 @@ def main() -> int:
     # production timeout and the requirement for real provider evidence.
     probe = "storage_eligibility_r7"
     record(probe, check(probe))
-    remaining = [name for name in CHECKS if name != probe]
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    # The full 348-case role matrix is independent of the protected
+    # startup port. Run it beside the three existing isolated test lanes.
+    roles = "role_workload_r7"
+    remaining = [name for name in CHECKS if name not in (probe, roles)]
+    with ThreadPoolExecutor(max_workers=3) as pool, ThreadPoolExecutor(max_workers=1) as matrix:
+        role_checks = matrix.submit(check, roles)
         for name, result in zip(remaining, pool.map(check, remaining), strict=True):
             record(name, result)
+        record(roles, role_checks.result())
     print("R7 restore checks", len(CHECKS) - len(failed), "/", len(CHECKS), "failures", failed)
     return int(bool(failed))
 

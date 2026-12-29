@@ -237,8 +237,20 @@ def run(root, pack, task, payload, check):
                     check()
                     require(time.monotonic()<deadline,"worker_timeout")
                     thread.join(.25)
-                require(process.returncode==0 and reply and len(reply[0])<=MIB,"offline_sample_failed")
+                require(reply and len(reply[0])<=MIB,"offline_sample_failed")
                 raw=reply[0]
+                if process.returncode and task=="verify":
+                    import re
+                    try:
+                        info=json.loads(raw)
+                        step=int(info["step"])
+                        category=info["category"]
+                        if 0<step<10000 and re.fullmatch("[A-Za-z]{1,40}", category):
+                            raise Blocked(f"cpu_check_{step}_{category}")
+                    except (KeyError, TypeError, json.JSONDecodeError):
+                        pass
+                    raise Blocked(f"offline_worker_exit_{process.returncode}")
+                require(process.returncode==0,"offline_sample_failed")
             finally:
                 if process.poll() is None:
                     process.kill()
