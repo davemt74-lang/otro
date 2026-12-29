@@ -67,7 +67,7 @@ try{
      if(state.mode==='change')state.authority.revision++;
      if(action==='chat.save'){
       state.text=body.text;
-      return {status:state.mode==='pending'?'pending':'saved_locally',
+      return {status:state.mode==='pending'?'pending':state.mode==='protected'?'saved_protected':'saved_locally',
        operation:state.mode==='mismatch'?'other':body.operation,revision:3};
      }
      if(action==='chat.read')return {operation:body.operation,text:state.text||'READ_ONLY',revision:state.mode==='old'?1:3};
@@ -144,7 +144,8 @@ try{
  await page.fill('#text','another');
  assert.notEqual(await page.textContent('#draftId'),ref);
  assert.equal(await page.textContent('#savedId'),ref);
- await click('#save');
+ await mode('protected');await click('#save');
+ assert.equal(await page.textContent('#status'),'Saved and verified on two HomeServer drives.');
  assert.notEqual((await calls()).at(-1).body.operation,saves[0].body.operation);
  console.log('PASS opaque sandbox, stable retry after loss or pending, no false confirmation, safe text readback and stale revision refusal');
 

@@ -1,4 +1,5 @@
 """Disposable owner job, revision, interrupt and install boundary tests."""
+import io
 import os
 import json
 import sys
@@ -26,11 +27,15 @@ def request(pack,action,**payload):
                 generation=(opt["active"] or {}).get("generation"),payload=payload)
 
 
-def wait(limit=10):
-    end=time.time()+limit
-    while time.time()<end:
+def wait(limit=10,observe=None):
+    end=time.monotonic()+limit
+    next_poll=0
+    while time.monotonic()<end:
         if not jobs._live:
             return jobs.status()["job"]
+        if observe and time.monotonic()>=next_poll:
+            observe(jobs.status()["job"])
+            next_poll=time.monotonic()+1
         time.sleep(.03)
     raise TimeoutError
 
@@ -42,11 +47,99 @@ def fake_stage(root,plan,check,progress):
     return packs.fingerprint(root,check)
 
 
-def fake_run(root,pack,task,payload,check):
+def fake_run(root,pack,task,payload,check,progress=None):
     check()
     if task=="verify":
         return {"cpu":True}
     return dict(points=[[0,0,0],[1,2,3]],edges=[[0,1]],pose="neutral",units="m")
+
+
+class Worker(unittest.TestCase):
+    def test_progress_extends_only_the_synthetic_cpu_check(self):
+        # Use a deterministic monotonic clock for the slow and stalled cases.
+        def simulate(steps,delays):
+            with patch.object(packs,"time") as clock:
+                elapsed=0
+                clock.monotonic.side_effect=lambda:elapsed
+                inputs=iter(delays)
+                seen=[]
+                def get(*,timeout):
+                    nonlocal elapsed
+                    self.assertLessEqual(timeout,.25)
+                    delay,event=next(inputs)
+                    elapsed+=delay
+                    return event
+                source=type("Events",(),{"get":staticmethod(get)})()
+                result=packs._monitor(source,steps,0,lambda:None,lambda n,total:seen.append((n,total)))
+                self.assertEqual(seen,[(n+1,len(steps)) for n in range(len(steps))])
+                return elapsed,result
+        slow=[(40,n+1) for n in range(len(packs._STEPS))]+[(15,b"done")]
+        self.assertEqual(simulate(packs._STEPS,slow),(415,b"done"))
+        for steps,events in [((),[(181,b"late")]),(packs._STEPS,[(40,1),(181,2)]),
+                             (packs._STEPS,[(60,n+1) for n in range(10)])]:
+            with self.assertRaisesRegex(packs.Blocked,"worker_timeout"):
+                simulate(steps,events)
+
+    def test_chunk_progress_and_interruptible_fingerprint(self):
+        with tempfile.TemporaryDirectory(dir=home) as folder:
+            target=Path(folder)/"model"
+            received=[]
+            data=b"x"*(packs.MIB+1)
+            packs._copy(io.BytesIO(data),target,len(data),lambda:None,received.append)
+            self.assertEqual(received,[packs.MIB,len(data)])
+            count=0
+            def cancel():
+                nonlocal count
+                count+=1
+                if count==3:
+                    raise packs.Blocked("canceled")
+            self.assertRaisesRegex(packs.Blocked,"canceled",packs.fingerprint,Path(folder),cancel)
+
+    def _invoke(self, source, task="verify", payload=None, progress=None):
+        # Exercise real child processes, stdin, stdout and termination. No
+        # model, photo, network or installed Windows package is needed here.
+        launch=packs.subprocess.Popen
+        children=[]
+        def invoke(command,**options):
+            self.assertEqual(command[5:],["--install-progress"] if task=="verify" else [])
+            child=launch([sys.executable,*command[1:]],**options)
+            children.append(child)
+            return child
+        with tempfile.TemporaryDirectory(dir=home) as folder:
+            root=Path(folder)
+            (root/"python").mkdir()
+            (root/"python/python.exe").touch()
+            (root/"gnm_worker.py").write_text(source,encoding="utf-8")
+            with patch.object(packs,"CATALOG",root),patch.object(packs.subprocess,"Popen",side_effect=invoke):
+                try:
+                    return packs.run(root,"likeness",task,payload or {},lambda:None,progress=progress)
+                finally:
+                    self.assertEqual(len(children),1)
+                    self.assertIsNotNone(children[0].poll())
+
+    def test_requires_ordered_progress_and_valid_cpu_result(self):
+        sample=dict(cpu=True,synthetic=True,identity=253,landmarks=729)
+        reply=json.dumps(dict(ok=True,pack="likeness",task="verify",result=sample))
+        def program(steps,body=reply):
+            return ("import sys\nsys.stdin.buffer.read()\n"
+                    f"for name in {steps!r}: print('@'+name,flush=True)\n"
+                    f"print({body!r})\n")
+        seen=[]
+        steps=packs._STEPS
+        self.assertEqual(self._invoke(program(steps),progress=lambda n,total:seen.append(n)),sample)
+        self.assertEqual(seen,list(range(1,len(steps)+1)))
+        for bad in (program(steps[:-1]),program(steps[::-1]),program(steps[:1]+steps),
+                    program(steps,reply.replace("729","728")),program(steps,reply+"\n"+reply)):
+            self.assertRaisesRegex(packs.Blocked,"offline_sample_failed",self._invoke,bad)
+
+    def test_worker_stuck_before_stdin_and_interrupted_after_progress(self):
+        with patch.object(packs,"_TIMEOUT",.25):
+            self.assertRaisesRegex(packs.Blocked,"worker_timeout",self._invoke,
+                "import time; time.sleep(15)","fit",{"image":"x"*packs.MIB})
+        def interrupt(step,total):
+            raise work.Deferred("recovery_active")
+        self.assertRaisesRegex(work.Deferred,"recovery_active",self._invoke,
+            "import time; print('@fixture', flush=True); time.sleep(15)",progress=interrupt)
 
 
 class IdentityBounds(unittest.TestCase):
@@ -148,7 +241,7 @@ class GNM(unittest.TestCase):
 
     def test_cancel_while_working(self):
         go,called=threading.Event(),threading.Event()
-        def delay(*args):
+        def delay(*args,**kwargs):
             called.set()
             go.wait(4)
             return {"cpu":True}
@@ -160,6 +253,57 @@ class GNM(unittest.TestCase):
             go.set()
             self.assertEqual(wait()["state"],"canceled")
             self.assertIsNone(jobs.status()["plans"][0]["active"])
+
+    def test_timeout_keeps_prior_generation_fit_and_explicit_retry(self):
+        old=self.ready("likeness")
+        fit=request("likeness","fit",image="private",consent=True)
+        dispatch(fit)
+        self.assertEqual(wait()["state"],"awaiting_approval")
+        jobs.decide("accept",fit["id"])
+        attempt=request("likeness","install")
+        seen,release=threading.Event(),threading.Event()
+        def stall(*args,progress):
+            progress(3,10)
+            seen.set()
+            release.wait(3)
+            raise packs.Blocked("worker_timeout")
+        with patch.object(packs,"run",side_effect=stall):
+            dispatch(attempt)
+            self.assertTrue(seen.wait(3))
+            report=jobs.status()["job"]
+            self.assertEqual((report["phase"],report["step"],report["steps"]),("verifying",3,10))
+            public=jobs.capability()["gnm_install_r7"]
+            self.assertNotIn("phase",public)
+            self.assertNotIn("step",public)
+            self.assertLess(public["percent"],100)
+            release.set()
+            self.assertEqual(wait()["reason"],"worker_timeout")
+        self.assertFalse(jobs._root(attempt["id"]).exists())
+        self.assertTrue(jobs._root(old["id"]).is_dir())
+        self.assertEqual(dispatch(attempt)["state"],"failed")
+        self.assertEqual(packs.stage.call_count,2)
+        retry=request("likeness","install")
+        self.assertEqual(retry["generation"],old["id"])
+        dispatch(retry)
+        self.assertEqual(wait()["state"],"completed")
+        self.assertEqual(packs.stage.call_count,3)
+        self.assertEqual(jobs.decide("accepted",fit["id"])["units"],"m")
+
+    def test_recovery_and_file_mutation_block_activation(self):
+        old=self.ready("likeness")
+        def preempt(*args,progress):
+            progress(10,10)
+            with work.reserve("recovery",memory=0,disk=0):
+                pass
+            return {"cpu":True}
+        def change(root,*args,progress):
+            (root/"model").write_bytes(b"changed")
+            return {"cpu":True}
+        for fn,reason in [(preempt,"recovery_interrupted"),(change,"sample_modified_install")]:
+            with patch.object(packs,"run",side_effect=fn):
+                dispatch(request("likeness","install"))
+                self.assertEqual(wait()["reason"],reason)
+            self.assertEqual(request("likeness","install")["generation"],old["id"])
 
     def test_restart_and_once(self):
         r=request("avatar","install")

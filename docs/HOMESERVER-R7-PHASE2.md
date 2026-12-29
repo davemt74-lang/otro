@@ -34,3 +34,5 @@ Limits include 48 MiB of linked bytes per private operation, 10,000 ledger recor
 Run `python scripts/check_r7_recovery.py` against a fixed build. The Phase 1 supervisor stops after a crash if the build identity changes. Also run `tests/packaged_restore_r7.py` with the disposable executable. Coordinate both peers for the explicit 16-dataset catalog and protected multipart protocol. Older single-packet uploads can initialize an empty replica or retry an exact duplicate. Unknown revisions, older unapproved caches and unsafe replacements stop for review. Do not wipe previous copies.
 
 The cutover drill transfers synthetic records only. Browser-to-home delivery needs the later trusted transport. The suite does not emulate an actual power interruption, physical disk controller, independent site or licensed audio decoder. Do not advertise single-drive zero loss before qualification.
+
+For the later opt-in two-drive writer and its qualification limits, see [Protected private writes](PROTECTED-WRITES-R7.md).

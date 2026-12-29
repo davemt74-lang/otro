@@ -210,7 +210,7 @@ def _root(path: Path, details: bool) -> dict:
     return row
 
 
-def _windows_disks() -> dict | None:
+def _windows_disks(*, timeout=OFFLINE_DISK_TIMEOUT_SECONDS) -> dict | None:
     """Collect local provider evidence. No administrator rights or changes."""
     if os.name != "nt":
         return None
@@ -230,10 +230,10 @@ def _windows_disks() -> dict | None:
                        USERPROFILE=work, TEMP=work, TMP=work,
                        PSModuleAnalysisCachePath=str(Path(work) / "ModuleAnalysisCache"),
                        PSModulePath=str(shell.parent / "Modules"))
-            # This bounded scan is exclusive to the offline evidence report.
+            # The optional protected writer has a shorter deadline than the offline report.
             response = subprocess.run(
                 [str(shell), "-NoProfile", "-NonInteractive", "-Command", WINDOWS_QUERY],
-                env=env, cwd=work, capture_output=True, timeout=OFFLINE_DISK_TIMEOUT_SECONDS, check=True,
+                env=env, cwd=work, capture_output=True, timeout=min(timeout, OFFLINE_DISK_TIMEOUT_SECONDS), check=True,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
             result = json.loads(response.stdout)

@@ -47,10 +47,12 @@ def _describe(a, track):
     current = a.tracks[integer(track, 0, len(a.tracks)-1)]
     tabs = a.tabs+current[8]
     return dict(title=a.release[0], artist=a.release[1], approved=a.approved,
+                edition=a.release[2], released=a.release[3], language=a.release[4], explicit=bool(a.release[5]),
                 tracks=[dict(title=t[5], enabled=t[7] not in a.damaged) for t in a.tracks],
                 custom=a.release[8], tabs=[row[1] for row in tabs],
                 evidence=a.evidence.get(current[0], []), gap=a.evidence_gap,
-                cover=a.release[6] is not None, description=a.release[7] is not None)
+                cover=a.release[6] is not None and a.release[6] not in a.damaged,
+                description=a.release[7] is not None and a.release[7] not in a.damaged)
 
 
 def _tab(a, track, index, slide):
@@ -102,7 +104,7 @@ def _dispatch(data):
 
 def _fail(exc):
     code = str(exc)
-    if code not in {"locked", "claim_needed", "unsupported", "trust_required", "stale",
+    if code not in {"locked", "claim_needed", "unsupported", "trust_required", "stale", "invalid_root",
                     "choose_position", "close_first", "damaged_track", "evidence_unavailable",
                     "space_required", "loading", "view_changed"}:
         code = "unavailable"
@@ -159,7 +161,12 @@ async def open_copy(request: Request):
                 if len(chunk) > n:
                     await run_in_threadpool(source.write, chunk[n:])
         require(remaining == 0 and len(credentials) >= 46 and _authorized(request, kind))
-        album = await run_in_threadpool(Album, source, bytes(credentials[45:]), bytes(credentials[2:45]), trust)
+        try:
+            album = await run_in_threadpool(Album, source, bytes(credentials[45:]), bytes(credentials[2:45]), trust)
+        except (ValueError, IndexError, KeyError, TypeError) as exc:
+            if str(exc) in {"locked", "claim_needed", "unsupported", "trust_required"}:
+                raise
+            raise ValueError("invalid_root") from exc
         require(_authorized(request, kind))
         state = player.install(album, "")
         source = None

@@ -102,6 +102,22 @@ class Local(TestCase):
         return remote_bridge.dispatch_remote_request("agent.infer.local",
             dict(messages=MESSAGES,execution_r7=choice),self.token)
 
+    def test_guarded_legacy_poll_requires_an_intact_exact_request(self):
+        exact=dict(messages=MESSAGES,execution_r7=EXACT)
+        def dispatch(body,op="agent.infer.local"):
+            return remote_bridge.dispatch_remote_request(op,body,self.token)
+        for malformed in (None,[],{},dict(messages=MESSAGES),dict(_exact_model_r7=exact,**exact)):
+            with self.assertRaises(remote_bridge.RemoteBridgeError):
+                dispatch({"_exact_model_r7":malformed})
+        with self.assertRaises(remote_bridge.RemoteBridgeError):
+            dispatch({"_exact_model_r7":exact,"messages":MESSAGES})
+        with self.assertRaises(remote_bridge.RemoteBridgeError):
+            dispatch({"_exact_model_r7":{"message":"Test"}},"agent.chat")
+        self.assertFalse(self.server.used)
+        result=dispatch({"_exact_model_r7":exact})
+        self.assertEqual(result["payload"]["model"],PICK)
+        self.assertEqual(self.server.used,[PICK])
+
     def test_manual_and_automatic_have_independent_proof(self):
         self.assertEqual(inventory.collect_inventory()["chat_selection_v1"],[DEFAULT,PICK])
         request=DelegationRequest(message="Test owner",external_conversation_id="vp3:11",

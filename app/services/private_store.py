@@ -3,8 +3,8 @@
 A local witness serializes the operation and records the current authority and
 confirmed head. Each member persists the *whole* immutable value and then its
 receipt. An unfinished attempt cannot advance the head. No member is promoted
-to writer on loss of the witness. Multi-member operation is rehearsal-only
-until storage and exclusive authority are independently certified.
+to writer on loss of the witness. Protected enrollment requires fresh independent disk
+evidence. Rehearsals and site-loss simulation cannot produce a protected receipt.
 """
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ def _database(root: Path) -> Path:
 
 
 @contextmanager
-def _open(root: Path, *, create=False, write=False):
+def _open(root: Path, *, create=False, write=False, recover=False):
     _safe(root, directory=True)
     path = _database(root)
     if create:
@@ -120,6 +120,7 @@ def _open(root: Path, *, create=False, write=False):
             pass
         path.chmod(0o600)
     identity = _safe(path, directory=False)
+    journal = False
     for suffix in ("-journal", "-wal", "-shm"):
         side = path.with_name(path.name + suffix)
         try:
@@ -128,16 +129,22 @@ def _open(root: Path, *, create=False, write=False):
             continue
         if suffix != "-journal":
             raise Unavailable("unexpected_journal")
-    uri = path.as_uri() + ("?mode=rw" if create or write else "?mode=ro")
+        journal = True
+    # SQLite itself determines if an interrupted transaction needs rollback.
+    # Never remove a journal. Offline readers and supplied kits stay read-only.
+    live_recovery = recover and journal
+    uri = path.as_uri() + ("?mode=rw" if create or write or live_recovery else "?mode=ro")
     with closing(sqlite3.connect(uri, uri=True, timeout=2, isolation_level=None)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA temp_store=MEMORY")
         if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
             raise Unavailable("unexpected_journal_mode")
-        if write or create:
+        if write or create or live_recovery:
             db.execute("PRAGMA synchronous=EXTRA")
             if db.execute("PRAGMA synchronous").fetchone() != (3,):
                 raise Unavailable("durability_unknown")
+        if live_recovery and not write:
+            db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN IMMEDIATE" if write or create else "BEGIN")
         if create:
             db.execute("CREATE TABLE sealed(slot TEXT PRIMARY KEY, ciphertext BLOB NOT NULL) WITHOUT ROWID")
@@ -151,6 +158,15 @@ def _open(root: Path, *, create=False, write=False):
 
 def _boundary(name, member):
     """Fault injection seam used exclusively with disposable test stores."""
+
+
+def _budget(deadline):
+    if deadline is not None and time.monotonic() >= deadline:
+        raise PendingSave("verification_budget_exhausted")
+
+
+def unfinished(state):
+    return bool(state["intent"] or state.get("confirmation_due"))
 
 
 class PrivateStore:
@@ -188,7 +204,7 @@ class PrivateStore:
         """One-time explicit enrollment of empty destinations. Never repairs a missing copy."""
         if level not in LEVELS or len(members) != LEVELS[level] or type(rehearsal) is not bool:
             raise Refused("wrong_destination_count")
-        if level != "local" and not rehearsal:
+        if level == "maximum" and not rehearsal:
             raise Refused("physical_qualification_required")
         roots = [self.control, *map(Path, members)]
         locations = [_safe(path, directory=True) for path in roots]
@@ -200,6 +216,10 @@ class PrivateStore:
         state = dict(vault=uuid.uuid4().hex, level=level, rehearsal=rehearsal, owner=self.owner,
                      control=locations[0], members=[], generation=1, permission=1, sequence=0,
                      latest={}, receipts={}, abandoned=[], intent=None, head="0"*64, revoked=[], paused=False)
+        if level == "protected" and not rehearsal:
+            from . import protected_disks_r7 as disks
+            bindings = disks.bind(self.control, roots[1:])
+            state["disk"] = bindings[0]
         for index, root in enumerate(roots[1:]):
             marker = {"vault": state["vault"], "id": uuid.uuid4().hex, "index": index}
             with _open(root, create=True) as db:
@@ -207,6 +227,9 @@ class PrivateStore:
                 self._put(db, "cursor", _json([0, state["head"], None]))
             state["members"].append(dict(path=str(root), identity=locations[index+1], marker=marker,
                                          file_id=_safe(_database(root), directory=False)))
+            if "disk" in state:
+                state["members"][-1]["disk"] = bindings[index+1]
+                disks.flush(state["members"][-1])
         with _open(self.control, create=True) as db:
             state["witness_file"] = _safe(_database(self.control), directory=False)
             self._put(db, "witness", _json(state))
@@ -217,22 +240,36 @@ class PrivateStore:
         if (state["owner"] != self.owner or state["control"] != _safe(self.control, directory=True)
                 or state["witness_file"] != _safe(_database(self.control), directory=False)) :
             raise Unavailable("authority_location_changed")
-        if state["level"] != "local" and state["rehearsal"] is not True:
-            raise Unavailable("qualification_required")
         if len(state["members"]) != LEVELS[state["level"]]:
             raise Unavailable("incomplete_configuration")
+        if state["level"] != "local" and state["rehearsal"] is not True:
+            from . import protected_disks_r7 as disks
+            pins = [state.get("disk"), *(m.get("disk") for m in state["members"])]
+            if (state["level"] != "protected" or state["rehearsal"] is not False or
+                    not all(type(pin) is dict and pin.get("device") and pin.get("volume") for pin in pins)
+                    or len({pin["device"] for pin in pins}) != 3
+                    or len({pin["volume"] for pin in pins}) != 3):
+                raise Unavailable("qualification_required")
+            disks.check_mount(self.control, state["disk"])
         return state
 
     @contextmanager
     def _member(self, member, *, write=False):
         root = Path(member["path"])
+        # A missing drive permits a verified survivor read. A present
+        # drive with a contradictory identity must instead stop recovery.
         if (_safe(root, directory=True) != member["identity"]
                 or _safe(_database(root), directory=False) != member["file_id"]):
             raise Unavailable("destination_changed")
-        with _open(root, write=write) as db:
+        if "disk" in member:
+            from . import protected_disks_r7 as disks
+            disks.check_mount(root, member["disk"])
+        with _open(root, write=write, recover=True) as db:
             if self._get(db, "member") != _json(member["marker"]):
                 raise Unavailable("wrong_member")
             yield db
+        if "disk" in member:
+            disks.check_mount(root, member["disk"])
 
     def _verified(self, db, receipt):
         op = receipt.get("slot", receipt["operation"])
@@ -255,15 +292,16 @@ class PrivateStore:
             return
         raise Unavailable("stale_witness_or_member")
 
-    def _healthy(self, state):
+    def _healthy(self, state, deadline=None):
         for member in state["members"]:
             with self._member(member) as db:
                 self._check_cursor(db, state)
                 for receipt in state["latest"].values():
+                    _budget(deadline)
                     self._verified(db, receipt)
 
     def status(self):
-        with _open(self.control) as db:
+        with _open(self.control, recover=True) as db:
             state = self._state(db)
             healthy = True
             try:
@@ -271,8 +309,9 @@ class PrivateStore:
             except (Unavailable, sqlite3.Error, OSError):
                 healthy = False
             return {k:state[k] for k in ("generation","permission","head","sequence","level","rehearsal")} | {
-                "write_available": healthy and not state["intent"] and not state["paused"],
-                "pending": bool(state["intent"] or state.get("held")), "read_only": not healthy or state["paused"],
+                "write_available": healthy and not unfinished(state) and not state["paused"],
+                "pending": bool(unfinished(state) or state.get("held")),
+                "read_only": not healthy or state["paused"] or bool(state.get("confirmation_due")),
                 "zero_loss_certified": False, "backup_age_seconds": None,
             }
 
@@ -288,7 +327,8 @@ class PrivateStore:
 
     def save(self, *, operation: str, record: str, kind: str, profile: str, actor: str,
              generation: int, permission: int, prior: int, data: dict, files: dict[str, bytes] | None = None,
-             delete: bool = False, expires_at: int | None = None, commit_guard=None):
+             delete: bool = False, expires_at: int | None = None, commit_guard=None,
+             required_level: str | None = None, deadline=None):
         """Callers retain sources on every outcome except a separately verified import.
 
         Operation keys are never regenerated on timeout. A second attempt must
@@ -316,16 +356,93 @@ class PrivateStore:
             raise Refused("preserve_large_original")
         digest = _digest(raw)
         try:
-            return self._save(req, raw, digest, commit_guard)
+            with _open(self.control, recover=True) as db:
+                authority = self._state(db)
+            if required_level is not None and (required_level != authority["level"] or authority["rehearsal"]):
+                raise Unavailable("different_storage_level")
+            if authority["level"] == "protected" and not authority["rehearsal"]:
+                from . import protected_disks_r7 as disks
+                self._authorize(authority, req)
+                disks.verify(self.control, authority)
+            _budget(deadline)
+            result = self._save(req, raw, digest, commit_guard, required_level, deadline)
+            if result["status"] == "saved_protected":
+                self._confirm_protected(req, result, deadline)
+            return result
         except (OSError, sqlite3.Error, Unavailable):
             return {"status":"pending", "operation":operation, "retain_source":True,
                     "reason":"storage_or_receipt_unverified"}
 
-    def _save(self, req, raw, digest, commit_guard=None):
+    def _confirm_protected(self, req, receipt, deadline=None):
+        """Reconcile even when a prior attempt committed but lost its reply.
+
+        Never turn a cached witness receipt into a new acknowledgement by
+        itself. A missing drive, in-flight change, or divergent current head
+        leaves this operation pending. The next identical request can retry.
+        """
+        from . import protected_disks_r7 as disks
+        with _open(self.control, write=True) as db:
+            state = self._state(db)
+            if req is not None:
+                self._authorize(state, req)
+            elif state["paused"] or state.get("recovery") or not state.get("confirmation_due"):
+                raise Unavailable("reconcile_before_confirmation")
+            if (state["level"] != "protected" or state["rehearsal"] or state["intent"]
+                    or state["receipts"].get(receipt["operation"]) != receipt):
+                raise Unavailable("reconcile_before_confirmation")
+            due = state.get("confirmation_due")
+            if due and due != {"operation":receipt["operation"], "digest":receipt["digest"]}:
+                raise PendingSave("unconfirmed_commit")
+            # Both drives already contain the complete immutable record,
+            # links, receipt and head. Persist the post-commit owner view too.
+            # It permits offline comparison after loss of the boot drive,
+            # never automatic promotion or restoration of permissions.
+            view = _json({k:state[k] for k in ("vault","owner","latest","revoked","head","sequence",
+                                               "permission","generation","members","rehearsal")})
+            if due:
+                for i, member in enumerate(state["members"]):
+                    with self._member(member, write=True) as target:
+                        self._verified(target, receipt)
+                        self._put(target, "committed-view", view, mutable=True)
+                    disks.flush(member)
+                    _boundary("after_flush", i)
+            _boundary("before_confirmation", -1)
+            for member in state["members"]:
+                with self._member(member) as target:
+                    if (self._get(target, "committed-view") != view or
+                            json.loads(self._get(target, "cursor"))[:2] != [state["sequence"], state["head"]]):
+                        raise Unavailable("commit_view_disagrees")
+                    self._verified(target, receipt)
+                    for item in state["latest"].values():
+                        _budget(deadline)
+                        self._verified(target, item)
+            if due:
+                state.pop("confirmation_due")
+                self._put(db, "witness", _json(state), mutable=True)
+
+    def reconcile(self):
+        """Owner reconciliation can finish a committed view, never submit a staged intent."""
+        from . import protected_disks_r7 as disks
+        with _open(self.control, recover=True) as db:
+            state = self._state(db)
+            due = state.get("confirmation_due")
+            if not due or state["intent"] or state["rehearsal"] or state["level"] != "protected":
+                raise Refused("nothing_to_reconcile")
+            receipt = state["receipts"][due["operation"]]
+        disks.verify(self.control, state)
+        # No grant is reissued or old session revived, including after revocation.
+        self._confirm_protected(None, receipt)
+        return self.status()
+
+    def _save(self, req, raw, digest, commit_guard=None, required_level=None, deadline=None):
         op, name = req["operation"], req["record"]
         with _open(self.control, write=True) as db:
             state = self._state(db)
             self._authorize(state, req)
+            if required_level is not None and (required_level != state["level"] or state["rehearsal"]):
+                raise Unavailable("different_storage_level")
+            if state.get("confirmation_due") and state["confirmation_due"]["operation"] != op:
+                raise PendingSave("unconfirmed_commit")
             if op in state["abandoned"]:
                 raise Refused("cancelled_operation")
             held = state.get("held", {}).get(op)
@@ -373,13 +490,15 @@ class PrivateStore:
                 return state["receipts"][op]
             if state["intent"] != pending:
                 raise Refused("stale_intent")
-            self._healthy(state)
+            self._healthy(state, deadline)
+            _budget(deadline)
             receipt = dict(operation=op, owner=self.owner, profile=req["profile"], actor=req["actor"],
                            record=name, kind=req["kind"], revision=req["prior"]+1, digest=digest,
                            expires_at=req["expires_at"], deleted=req["delete"], previous=state["head"],
                            sequence=state["sequence"]+1, generation=state["generation"], permission=state["permission"],
                            level=state["level"], vault=state["vault"], members=[m["marker"]["id"] for m in state["members"]],
-                           status="rehearsal_verified" if state["rehearsal"] else "saved_locally")
+                           status=("rehearsal_verified" if state["rehearsal"] else
+                                   "saved_protected" if state["level"] == "protected" else "saved_locally"))
             receipt["subject"] = current["subject"] if current else _subject(req)
             slot = op
             if held:
@@ -406,8 +525,13 @@ class PrivateStore:
                     self._verified(target,receipt)
                     if json.loads(self._get(target,"cursor")) != [receipt["sequence"],receipt["head"],op]:
                         raise Unavailable("cursor_mismatch")
+            if receipt["status"] == "saved_protected":
+                from . import protected_disks_r7 as disks
+                for member in state["members"]:
+                    disks.flush(member)
             if req["expires_at"] is not None and req["expires_at"] <= int(time.time()):
                 raise Refused("expired")
+            _budget(deadline)
             if commit_guard is not None:
                 allowed = lease.enter_context(commit_guard(
                     (state["vault"], state["generation"], state["permission"])))
@@ -422,11 +546,13 @@ class PrivateStore:
                             "reason":"authorization_changed"}
             state["sequence"], state["head"] = receipt["sequence"], receipt["head"]
             state["latest"][name] = state["receipts"][op] = receipt
+            if receipt["status"] == "saved_protected":
+                state["confirmation_due"] = pending
             state.get("held", {}).pop(op,None)
             state["intent"] = None
             self._put(db, "witness", _json(state), mutable=True)
         _boundary("after_witness", -1)
-        with _open(self.control) as db:
+        with _open(self.control, recover=True) as db:
             witness = self._state(db)
             self._authorize(witness,req)
             if witness["receipts"].get(op) != receipt:
@@ -450,7 +576,7 @@ class PrivateStore:
             if _number(generation) != state["generation"] or type(pause) is not bool:
                 raise Refused("stale_authority")
             if expected_head is not None:
-                if state["head"] != expected_head or state["intent"]:
+                if state["head"] != expected_head or unfinished(state):
                     raise Refused("head_changed")
                 self._healthy(state)
             if revoke is not None:
@@ -504,20 +630,22 @@ class PrivateStore:
         raise Unavailable("no_verified_member")
 
     def read(self, record:str, profile:str, *, now:int|None):
-        with _open(self.control) as db:
+        with _open(self.control, recover=True) as db:
             state = self._state(db)
             self._guard_view(state)
             item = state["latest"].get(_identifier(record))
             if (not item or item["profile"] != _identifier(profile)
                     or not self._visible(state, item,now)):
                 raise Refused("record_unavailable")
+            if item["operation"] == state.get("confirmation_due", {}).get("operation"):
+                raise PendingSave("unconfirmed_commit")
             return self._read(state, item),item
 
     def snapshot(self, *, now:int|None):
         """Only selected private fields leave this adapter. Never include raw authority or playback kits."""
-        with _open(self.control) as db:
+        with _open(self.control, recover=True) as db:
             state = self._state(db)
-            if state["intent"]:
+            if unfinished(state):
                 raise PendingSave("unfinished_operation")
             self._guard_view(state)
             files,expiry = {},{}
@@ -542,9 +670,9 @@ class PrivateStore:
 
     def recovery_anchor(self) -> bytes:
         """Keep an independently trusted copy of this sealed head outside both members."""
-        with _open(self.control) as db:
+        with _open(self.control, recover=True) as db:
             state = self._state(db)
-            if state["intent"]:
+            if unfinished(state):
                 raise Unavailable("unfinished_operation")
             self._guard_view(state)
             projection = {k: state[k] for k in ("vault","owner","latest","revoked","head","sequence",

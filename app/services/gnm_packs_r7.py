@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import stat
 import subprocess
 import tarfile
@@ -34,6 +35,10 @@ _HOSTS = ("github.com","codeload.github.com","release-assets.githubusercontent.c
           "objects.githubusercontent.com","files.pythonhosted.org","huggingface.co")
 _SOURCE_SHA = "42b7f149c191358ca7953a3942091f83320c54cc85c29f465bae8da7a242b5ea"
 _TIMEOUT = 180
+# The large synthetic test loads two independent CPU models. Only completed,
+# ordered stages buy additional time, and never beyond the absolute limit.
+_LIKENESS_LIMIT = 600
+_STEPS = ("fixture","detector","face","left","right","top","bottom","landmarks","regressor","identity")
 
 
 class Blocked(ValueError):
@@ -92,9 +97,10 @@ class _Redirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, _url(newurl))
 
 
-def _copy(stream, target, size, check):
+def _copy(stream, target, size, check, received=None):
     target.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
+    full_size = size
     with target.open("xb") as out:
         while size:
             check()
@@ -103,18 +109,20 @@ def _copy(stream, target, size, check):
             size -= len(blob)
             digest.update(blob)
             out.write(blob)
+            if received:
+                received(full_size-size)
         require(not stream.read(1), "oversize")
         out.flush()
         os.fsync(out.fileno())
     return digest.hexdigest()
 
 
-def _fetch(row, dest, check):
+def _fetch(row, dest, check, received):
     req = urllib.request.Request(_url(row["origin"]), headers={"Accept-Encoding":"identity"})
     with urllib.request.build_opener(_Redirect()).open(req,timeout=30) as response:
         _url(response.geturl())
         require(response.status == 200, "download_failed")
-        return _copy(response, dest, row["bytes"], check)
+        return _copy(response, dest, row["bytes"], check, received)
 
 
 def _unpack(path, folder, item, check):
@@ -165,10 +173,15 @@ def _unpack(path, folder, item, check):
     require(remaining==0, "archive_size")
 
 
-def _sha(path):
+def _sha(path, check=None):
     storage._safe(path, directory=False)
+    digest = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream,"sha256").hexdigest()
+        while chunk := stream.read(MIB):
+            if check:
+                check()
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def fingerprint(root, check):
@@ -180,7 +193,7 @@ def fingerprint(root, check):
             storage._safe(Path(base)/name, directory=True)
         for name in files:
             f = Path(base)/name
-            tree[f.relative_to(root).as_posix()] = _sha(f)
+            tree[f.relative_to(root).as_posix()] = _sha(f,check)
     require(tree and len(tree) <= 30000)
     return hashlib.sha256(storage._json(tree)).hexdigest()
 
@@ -193,16 +206,69 @@ def stage(root, plan, check, progress):
     for i,row in enumerate(plan["rows"]):
         check()
         path = root/f"download-{i}"
-        require(_fetch(row,path,check)==row["sha256"], "wrong_checksum")
+        received=lambda n: progress(done,received=done+n)
+        require(_fetch(row,path,check,received)==row["sha256"], "wrong_checksum")
         _unpack(path,root,row,check)
         path.unlink(missing_ok=True)
         done += row["bytes"]
         progress(done)
     restore_io.sync_dir(root)
+    progress(done,phase="inspecting")
     return fingerprint(root,check)
 
 
-def run(root, pack, task, payload, check):
+def _exchange(process, request, steps, events):
+    # On Windows even writing stdin can block. Keep all pipe operations on
+    # this interruptible worker thread. Never buffer arbitrary process output.
+    result = None
+    try:
+        process.stdin.write(request)
+        process.stdin.close()
+        for index in range(len(steps)+1):
+            line = process.stdout.readline(MIB+1)
+            if not line or len(line)>MIB:
+                return
+            if line.startswith(b"@"):
+                if index>=len(steps) or line.rstrip(b"\r\n")!=b"@"+steps[index].encode():
+                    return
+                events.put(index+1)
+                continue
+            if process.stdout.read(1):
+                return
+            process.wait()
+            # Errors may stop at any step. A success needs every checkpoint.
+            if process.returncode or index==len(steps):
+                result = line
+            break
+    except (OSError, ValueError):
+        pass
+    finally:
+        events.put(result)
+
+
+def _monitor(events, steps, start, check, progress):
+    hard_stop = start + (_LIKENESS_LIMIT if steps else _TIMEOUT)
+    deadline = start + _TIMEOUT
+    while True:
+        check()
+        remaining = deadline-time.monotonic()
+        require(remaining>0,"worker_timeout")
+        try:
+            event = events.get(timeout=min(.25,remaining))
+        except queue.Empty:
+            continue
+        now = time.monotonic()
+        require(now<deadline,"worker_timeout")
+        if type(event) is int:
+            deadline = min(hard_stop,now+_TIMEOUT)
+            if progress:
+                progress(event,len(steps))
+        else:
+            require(event,"offline_sample_failed")
+            return event
+
+
+def run(root, pack, task, payload, check, progress=None):
     """Run exactly the shipped worker. Never accept a script, command or path from the client."""
     require(task in {"verify","fit","preview"} and pack in _OPTIONS)
     request = json.dumps(dict(root=str(root),pack=pack,task=task,payload=payload),
@@ -218,27 +284,21 @@ def run(root, pack, task, payload, check):
         env.update(USERPROFILE=tmp, HOME=tmp, LOCALAPPDATA=tmp, TEMP=tmp, TMP=tmp, APPDATA=tmp,
                    PATH=str(binary.parent), OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1",
                    MKL_NUM_THREADS="1", HF_HUB_OFFLINE="1", CUDA_VISIBLE_DEVICES="-1")
-        deadline = time.monotonic() + _TIMEOUT
-        with subprocess.Popen([str(binary),"-I","-B","-S",str(program)], cwd=tmp, env=env,
+        steps = _STEPS if pack=="likeness" and task=="verify" else ()
+        command = [str(binary),"-I","-B","-S",str(program)]
+        if steps:
+            command.append("--install-progress")
+        start = time.monotonic()
+        with subprocess.Popen(command, cwd=tmp, env=env,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)) as process:
-            # On Windows communicate() writes stdin synchronously. A worker
-            # stalled before reading a photo must still be interruptible.
-            reply=[]
-            def exchange():
-                try:
-                    reply.append(process.communicate(request)[0])
-                except (OSError,ValueError):
-                    pass
-            thread=threading.Thread(target=exchange,daemon=True,name="gnm-local-io")
-            thread.start()
+            events = queue.Queue(maxsize=len(steps)+1)
+            thread=threading.Thread(target=_exchange,args=(process,request,steps,events),
+                                    daemon=True,name="gnm-local-io")
             try:
-                while thread.is_alive():
-                    check()
-                    require(time.monotonic()<deadline,"worker_timeout")
-                    thread.join(.25)
-                require(reply and len(reply[0])<=MIB,"offline_sample_failed")
-                raw=reply[0]
+                thread.start()
+                raw=_monitor(events,steps,start,check,progress)
+                check()
                 if process.returncode and task=="verify":
                     import re
                     try:
@@ -254,8 +314,13 @@ def run(root, pack, task, payload, check):
             finally:
                 if process.poll() is None:
                     process.kill()
-                thread.join(5)
+                if thread.ident is not None:
+                    thread.join(5)
     result = json.loads(raw)
     require(result.get("ok") is True and result.get("pack")==pack and result.get("task")==task
             and type(result.get("result")) is dict, "offline_sample_failed")
+    if steps:
+        sample=result["result"]
+        require(sample.get("cpu") is True and sample.get("synthetic") is True and
+                sample.get("landmarks")==729 and sample.get("identity")==253,"offline_sample_failed")
     return result["result"]

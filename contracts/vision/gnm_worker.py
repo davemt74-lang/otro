@@ -266,7 +266,7 @@ def synthetic_portrait(head):
     return np.asarray(framed, dtype=np.uint8)
 
 
-def single_subject(model, image):
+def single_subject(model, image, checkpoint):
     from gnm.prediction.predictors.detectors.iterative_detector import IterativeDetector
     import numpy as np
     h, w = image.shape[:2]
@@ -276,12 +276,14 @@ def single_subject(model, image):
     # halves of the frame for a second confident, spatially distinct face.
     require(box.confidence >= .965 and box.width >= .28 * min(h, w)
             and 0 <= box.left < box.right <= w and 0 <= box.top < box.bottom <= h)
-    for x, y, ww, hh in [(0, 0, w*3//5, h), (w*2//5, 0, w*3//5, h),
-                         (0, 0, w, h*3//5), (0, h*2//5, w, h*3//5)]:
+    checkpoint("face")
+    for name, x, y, ww, hh in [("left", 0, 0, w*3//5, h), ("right", w*2//5, 0, w*3//5, h),
+                               ("top", 0, 0, w, h*3//5), ("bottom", 0, h*2//5, w, h*3//5)]:
         crop = np.ascontiguousarray(image[y:y+hh, x:x+ww])
         for other in detector.predict_from_image(crop):
             if other.confidence >= .965:
                 require(np.linalg.norm(other.center + [x, y] - box.center) < .35 * box.width)
+        checkpoint(name)
     result = model.predict_from_image(image, roi=model.roi_from_box(box))
     points, sigma = result.image_coordinates, result.normalized_sigmas
     require(points.shape == (1, 729, 2) and np.isfinite(points).all() and sigma is not None
@@ -304,9 +306,16 @@ def bounded_identity(values):
 
 
 def likeness(root, verify, encoded):
+    def checkpoint(name):
+        # Only the installer's synthetic test has a progress channel. A real
+        # fit emits one final response and no subject or detection information.
+        if verify and sys.argv[1:] == ["--install-progress"]:
+            print("@" + name, flush=True)
+
     import numpy as np
     head = shape(root, "head")
     image = synthetic_portrait(head) if verify else portrait(encoded)
+    checkpoint("fixture")
     h, w = image.shape[:2]
     from gnm.prediction.predictors.backends.tflite import TFLiteOptions
     from gnm.prediction.predictors.core.camera import PinholeIntrinsics
@@ -322,13 +331,16 @@ def likeness(root, verify, encoded):
             require(local(folder, name).is_file())
     detector = LandmarkModel.from_custom_dir(str(glr), backend_options=options)
     try:
-        box = single_subject(detector, image)
+        checkpoint("detector")
+        box = single_subject(detector, image, checkpoint)
     finally:
         detector.backend.close()
     del detector
+    checkpoint("landmarks")
     regressor = GMRModel.from_custom_dir(str(gmr), backend_options=options,
                                          signature="inference_with_camera_to_image")
     try:
+        checkpoint("regressor")
         roi = regressor.roi_from_box(box)
         camera = PinholeIntrinsics.from_image_sizes([(w, h)])
         prediction = regressor.predict_from_rois([image], [roi], camera_to_image=camera.crop([roi]))
@@ -337,6 +349,7 @@ def likeness(root, verify, encoded):
         coeffs = bounded_identity(prediction.identity[0])
     finally:
         regressor.backend.close()
+    checkpoint("identity")
     # Leave expression, head motion, original image and identity vectors behind.
     preview = wireframe(head, head(identity=coeffs), "neutral")
     if verify:

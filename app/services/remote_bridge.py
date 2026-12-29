@@ -546,6 +546,15 @@ def dispatch_remote_request(operation: str, payload: dict | None, bearer_token: 
     body = payload if isinstance(payload, dict) else {}
     if _payload_size(body) > settings.max_remote_bridge_message_bytes:
         raise RemoteBridgeError("Remote request payload is too large.")
+    # Older Cloud versions pass the stored exact-model envelope through
+    # unchanged. Never downgrade a damaged envelope to the default route.
+    if op in ("agent.chat", "agent.infer.local") and "_exact_model_r7" in body:
+        inner = body["_exact_model_r7"]
+        key = "chat_model_v1" if op == "agent.chat" else "execution_r7"
+        if (len(body) != 1 or not isinstance(inner, dict) or key not in inner
+                or "_exact_model_r7" in inner):
+            raise RemoteBridgeError("Invalid exact model request.")
+        body = inner
     try:
         token = _require_token(op, bearer_token)
     except RemoteBridgeError as exc:

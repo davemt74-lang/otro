@@ -10,7 +10,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = (
     "restore_limits_r7.py", "clean_recovery_r7.py", "recovery_observer_r7.py",
-    "reader_corpus_r7.py", "workspace_sync_v1.py",
+    "reader_corpus_r7.py", "owned_music_limits_r7.py", "workspace_sync_v1.py",
     "participant_memory_sync.py", "participants-section5.mjs", "voice_speaker_context.py",
     "local_voice_v041.py", "voice_profile_execution_v235.py",
 )

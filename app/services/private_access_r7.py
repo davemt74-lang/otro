@@ -164,11 +164,10 @@ class Grant:
     level: str
     output: Output | None
 
-    def display(self):
+    def display(self, *, writer_level="local"):
         s = self.scope
-        # The installed writer cannot confirm replicated commits yet. Do not
-        # let the client collect text it has no route to save.
-        available = self.actions if self.level == "local" else self.actions - {"chat.save"}
+        can_save = self.level == writer_level and writer_level in ("local", "protected")
+        available = self.actions if can_save else self.actions - {"chat.save"}
         require(available)
         return dict(account=s.account, profile=s.profile, person=s.person, device=s.device,
                     session=self.session, revision=self.revision, actions=sorted(available),

@@ -85,7 +85,7 @@ def _send(stream, message):
 
 
 def _writer(store):
-    with storage._open(store.control) as db:
+    with storage._open(store.control, recover=True) as db:
         state = store._state(db)
         require(not state["rehearsal"])
         return (state["vault"], state["generation"], state["permission"])
@@ -131,9 +131,7 @@ def _chat(authority, grant, action, body):
                 and data["origin"]==digest(encode(group)))
         return dict(operation=operation,text=data["text"],revision=receipt["revision"])
     require(type(body["text"]) is str and 0 < len(body["text"]) <= 6000 and body["text"].strip())
-    # Phase 2 production policy has only a local writer. Never relabel
-    # a local receipt or execute at a weaker level after an interruption.
-    if grant.level != "local":
+    if grant.level not in ("local","protected"):
         return {"operation":operation,"status":"pending"}
     _, generation, permission = grant.writer
     receipt = store.save(operation=record, record=record, kind="turn", profile=scope.profile,
@@ -141,10 +139,12 @@ def _chat(authority, grant, action, body):
                          data={"thread":scope.record, "turn":operation,"text":body["text"],
                                "origin":digest(encode(group)), "author":scope.person,
                                "device":scope.device},
+                         required_level=grant.level, deadline=time.monotonic()+7.5,
                          commit_guard=_commit_lease(authority,grant,action))
-    if receipt["status"]!="saved_locally":
+    expected = "saved_protected" if grant.level == "protected" else "saved_locally"
+    if receipt["status"] != expected:
         return {"operation":operation,"status":"pending"}
-    return dict(operation=operation,status="saved_locally",revision=receipt["revision"])
+    return dict(operation=operation,status=expected,revision=receipt["revision"])
 
 
 def _run(authority, grant, name, body):
@@ -181,6 +181,17 @@ def _run(authority, grant, name, body):
     return result
 
 
+def _display(grant):
+    from ..private_storage_api import _local
+    store = _local()
+    require(store is not None)
+    with storage._open(store.control, recover=True) as db:
+        state = store._state(db)
+        require(not state["rehearsal"] and
+                (state["vault"], state["generation"], state["permission"]) == grant.writer)
+        return grant.display(writer_level=state["level"])
+
+
 def serve(stream, endpoint, authority):
     """Serve one preauthorized socket, rejecting malformed/stale traffic without disclosure."""
     try:
@@ -192,7 +203,7 @@ def serve(stream, endpoint, authority):
             grant = authority.resolve(peer, hello["release"])
             require(writer_identity() == grant.writer)
             channel = secrets.token_hex(24)
-            description = {"channel":channel,"grant":grant.display(),
+            description = {"channel":channel,"grant":_display(grant),
                            "output":vars(grant.output) if grant.output else None}
             with authority.commit(grant,None):
                 _send(tls,description)
@@ -211,7 +222,7 @@ def serve(stream, endpoint, authority):
                     fields(message["body"])
                     authority.check(grant)
                     require(writer_identity() == grant.writer)
-                    result = grant.display()
+                    result = _display(grant)
                 else:
                     result = _run(authority, grant, name, message["body"])
                 with authority.commit(grant,None if name==_HELLO else name):
@@ -274,7 +285,7 @@ class Client:
                            "revision":self._grant["revision"],"seq":self._seq,"at":now,"action":name,"body":body}
                 require(name in ("chat.save","chat.read") or len(encode(request)) <= CONTROL_LIMIT)
                 _send(self._socket,request)
-                frame = _receive(self._socket)
+                frame = _receive(self._socket, idle=16 if name == "chat.save" else 12)
                 fields(frame,"channel","seq","result")
                 require(frame["channel"]==self._channel and frame["seq"]==self._seq
                         and type(frame["result"]) is dict and now <= int(self._clock()) < self._grant["expires"])
