@@ -25,6 +25,7 @@ class DelegatedMessage(BaseModel):
 
 
 class DelegationRequest(BaseModel):
+    chat_model_v1: str | None = Field(default=None, min_length=1, max_length=160)
     message: str = Field(min_length=1, max_length=32000)
     conversation_id: str | None = Field(default=None, max_length=64)
     agent_id: int | None = Field(default=None, ge=1)
@@ -110,6 +111,7 @@ def _delegate(payload: DelegationRequest, identity: dict) -> dict:
             tool_permissions=permissions,
             project_knowledge_r6=payload.project_knowledge_r6,
             knowledge_scope_off_r6=payload.knowledge_scope_off_r6,
+            **({"chat_model_v1":payload.chat_model_v1} if payload.chat_model_v1 else {}),
         )
     except (agent_routing.AgentRoutingError, brain.BrainError) as exc:
         raise _workflow_http_error(exc) from exc
@@ -160,6 +162,9 @@ def _run_workflow(source: str, task_id: int, *, owner: bool, permissions: set[st
 def compatible_chat(payload: DelegationRequest, identity: dict = Depends(_require_chat)) -> dict:
     if payload.delegation is not None:
         return _delegate(payload, identity)
+
+    if payload.chat_model_v1 is not None:
+        raise HTTPException(status_code=422, detail="Exact model picks require VP3 delegation.")
 
     # v0.18-compatible payloads continue through the canonical stateful
     # HomeServer chat implementation. Omitting agent_id still selects primary.

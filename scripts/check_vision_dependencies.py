@@ -21,7 +21,7 @@ CATALOG = ROOT / "contracts" / "vision"
 # Anchor the reviewed source files here, never to a manifest in the inspected
 # directory. This protects against accidentally dropping whole requirements.
 PINS = {
-    "desktop-r7.json": "de6fa2fea315d5f2ba924134de63eb572103d1ac235c3353417e36f8e2ac2473",
+    "desktop-r7.json": "c91bace894967c6afb470a39fd32c536503dd2f248cde6750dd8a2d339bd7f11",
     "windows-cpu.lock.json": "c9fae73ac51b49b853831d2f39afd610b055bdaeabecd533bf97e3ae4f8b5ed7",
 }
 

@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import homeserver_app_resources, homeserver_app_security, homeserver_apps
-from .private_media_policy import private_media_path
+from .private_media_policy import private_media_path, public_file, public_index_item
 
 APP_KEY="vp3.media-server"
 CONTRACT="vp3.media-server.v1"
@@ -52,6 +52,7 @@ def _connect()->sqlite3.Connection:
     connection=sqlite3.connect(path,timeout=15)
     connection.row_factory=sqlite3.Row
     connection.create_function("reserved_media",1,private_media_path,deterministic=True)
+    connection.create_function("public_file",2,public_index_item)
     connection.execute("PRAGMA journal_mode=WAL")
     connection.execute("PRAGMA foreign_keys=ON")
     connection.executescript(
@@ -107,12 +108,16 @@ def _connect()->sqlite3.Connection:
         );
         -- Even a restored or stale index cannot authorize package analysis,
         -- streaming, title previews, playback reports or Brain inputs.
-        CREATE TEMP VIEW public_media_items AS
+        CREATE TEMP VIEW ordinary_paths AS
             SELECT mi.* FROM main.media_items mi JOIN main.media_roots mr USING(root_id)
             WHERE NOT reserved_media(mr.root_path)
               AND NOT reserved_media(mi.relative_path)
               AND NOT reserved_media(mi.file_name)
               AND NOT reserved_media(mi.extension);
+        CREATE TEMP VIEW public_media_items AS
+            SELECT mi.* FROM ordinary_paths mi JOIN main.media_roots mr USING(root_id)
+            LEFT JOIN main.media_mapped_sources ms USING(root_id)
+            WHERE COALESCE(ms.connected,1)=1 AND public_file(mr.root_path,mi.relative_path);
         """
     )
     return connection
@@ -247,6 +252,15 @@ def check_root(root_id:str)->dict[str,Any]:
     return {"contract":CONTRACT,"root":_public_root(row,dict(mapped) if mapped else None)}
 
 
+def retained_audio_ids() -> set[str]:
+    """Retain offline or quarantined playlist associations without exposing metadata."""
+    connection=_connect()
+    try:
+        return {r[0] for r in connection.execute("SELECT media_id FROM media_items WHERE media_type='audio'")}
+    finally:
+        connection.close()
+
+
 def audio_source_records(limit:int=100000)->list[dict[str,Any]]:
     connection=_connect()
     try:
@@ -285,6 +299,7 @@ def remove_root(root_id:str)->dict[str,Any]:
         if not row:
             raise MediaServerError("Media root not found.",404)
         count=int(connection.execute("SELECT COUNT(*) FROM media_items WHERE root_id=?",(root_id,)).fetchone()[0])
+        connection.execute("DELETE FROM media_settings WHERE setting_key=?", ("scan_count:"+root_id,))
         connection.execute("DELETE FROM media_roots WHERE root_id=?",(root_id,))
         connection.commit()
     finally:
@@ -338,6 +353,14 @@ def _processor_available()->bool:
         return False
 
 
+def _library_count(connection):
+    return int(connection.execute("""
+        SELECT (SELECT COUNT(*) FROM public_media_items) + COALESCE(SUM(CAST(s.setting_value AS INTEGER)),0)
+        FROM media_mapped_sources m JOIN media_settings s ON s.setting_key='scan_count:'||m.root_id
+        WHERE m.connected=0 AND CAST(s.setting_value AS INTEGER) BETWEEN 0 AND 100000
+    """).fetchone()[0])
+
+
 def scan(root_id:str="")->dict[str,Any]:
     _ensure_app()
     _require_files_permission()
@@ -369,6 +392,7 @@ def scan(root_id:str="")->dict[str,Any]:
                 unavailable.append(rid)
                 continue
             touched.append(rid)
+            before = scanned
             for base,dirs,files in os.walk(root,followlinks=False):
                 base_path=Path(base)
                 dirs[:]=[d for d in dirs if not private_media_path(base_path/d) and not (base_path/d).is_symlink()
@@ -390,7 +414,7 @@ def scan(root_id:str="")->dict[str,Any]:
                             continue
                         stat=resolved.stat()
                         rel=resolved.relative_to(root).as_posix()
-                        if stat.st_nlink!=1 or not stat_mode.S_ISREG(stat.st_mode):
+                        if stat.st_nlink!=1 or not stat_mode.S_ISREG(stat.st_mode) or not public_file(resolved):
                             # An ambiguous alias cannot be played or indexed, but
                             # it is not proof of loss of an earlier catalog item.
                             connection.execute("UPDATE media_items SET scan_generation=? WHERE root_id=? AND relative_path=?",
@@ -416,9 +440,14 @@ def scan(root_id:str="")->dict[str,Any]:
                     scanned+=1
                     by_type[kind]+=1
             connection.execute("""DELETE FROM media_items WHERE media_id IN
-                (SELECT media_id FROM public_media_items WHERE root_id=? AND scan_generation<>?)""",(rid,generation))
+                (SELECT media_id FROM ordinary_paths WHERE root_id=? AND scan_generation<>?)""",(rid,generation))
+            # A disconnect preserves the last verified count. Never expose an
+            # unverified title to the public player just to retain that count.
+            connection.execute("""INSERT INTO media_settings(setting_key,setting_value)
+                VALUES (?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value""",
+                ("scan_count:"+rid, str(scanned-before)))
         connection.commit()
-        total=int(connection.execute("SELECT COUNT(*) FROM public_media_items").fetchone()[0])
+        total=_library_count(connection)
     finally:
         connection.close()
     homeserver_app_resources.enforce_sqlite_quota(APP_KEY)
@@ -530,7 +559,7 @@ def resolve_stream(media_id:str)->tuple[Path,str,dict[str,Any]]:
         raise MediaServerError("Indexed media path is invalid.",500)
     target=(root/Path(*rel.parts)).resolve()
     if (root not in target.parents or not target.is_file() or target.is_symlink()
-            or private_media_path(target) or target.stat().st_nlink!=1):
+            or not public_file(target)):
         raise MediaServerError("Media file is unavailable.",404)
     stat=target.stat()
     if int(stat.st_size)!=int(row["size_bytes"]) or int(stat.st_mtime_ns)!=int(row["mtime_ns"]):
@@ -540,7 +569,7 @@ def resolve_stream(media_id:str)->tuple[Path,str,dict[str,Any]]:
 
 def media_id_for_path(path_value:str|Path,*,rescan:bool=True)->str|None:
     target=Path(path_value).resolve()
-    if private_media_path(path_value) or private_media_path(target):
+    if private_media_path(path_value) or not public_file(target):
         return None
     connection=_connect()
     try:
@@ -704,7 +733,7 @@ def status()->dict[str,Any]:
     connection=_connect()
     try:
         counts={row["media_type"]:int(row["c"]) for row in connection.execute("SELECT media_type,COUNT(*) c FROM public_media_items GROUP BY media_type").fetchall()}
-        total=int(connection.execute("SELECT COUNT(*) FROM public_media_items").fetchone()[0])
+        total=_library_count(connection)
         roots_count=int(connection.execute("SELECT COUNT(*) FROM media_roots WHERE enabled=1").fetchone()[0])
         recent=[dict(row) for row in connection.execute(
             """SELECT mi.media_id,mi.title,mp.position_seconds,mp.duration_seconds,mp.completed,mp.updated_at

@@ -182,6 +182,7 @@ def _generate_with_agent_tools(
     cancellation_token: CancellationToken | None = None,
     workspace_datasets: tuple[str, ...] | None = None,
     scoped_knowledge: bool = False,
+    local_route=None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     policy = agent_tools.get_policy()
     schemas = (
@@ -194,6 +195,8 @@ def _generate_with_agent_tools(
         if policy["enabled"]
         else []
     )
+    if local_route is not None and not local_route.tools:
+        schemas=[]
     def context_tool(name):return name=='homeserver_knowledge_search' or name.startswith('homeserver_workspace_')
     if scoped_knowledge:schemas=[s for s in schemas if not context_tool(s['function']['name'])]
     tool_state = state if state is not None else {}
@@ -216,6 +219,8 @@ def _generate_with_agent_tools(
     def generate_for_route(tool_schemas: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         if cancellation_token is not None:
             cancellation_token.raise_if_cancelled()
+        if local_route is not None:
+            return local_route.generate(messages,tool_schemas,cancellation_token)
         if provider_key == "ollama":
             if tool_schemas is None:
                 if cancellation_token is None:

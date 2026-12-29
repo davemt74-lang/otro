@@ -18,6 +18,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from . import private_store as storage
+from .private_media_policy import private_media_bytes
 
 BLOCK = 1024 * 1024
 MAX = 4 * 1024**3
@@ -54,6 +55,8 @@ def _fetch(fetch, offset, length, allowed):
     _allow(allowed)
     if type(chunk) is not bytes or len(chunk) != min(BLOCK, length-offset):
         raise storage.Refused("invalid_block")
+    if offset == 0 and private_media_bytes(chunk):
+        raise storage.Refused("private_package")
     return chunk
 
 
@@ -77,6 +80,9 @@ def verified(path, digest, size):
         return False
     with path.open("rb") as handle:
         stat = os.fstat(handle.fileno())
+        if private_media_bytes(handle.read(4)):
+            return False
+        handle.seek(0)
         return (identity == [stat.st_dev, stat.st_ino] and size == stat.st_size
                 and hashlib.file_digest(handle, "sha256").hexdigest() == digest
                 and storage._safe(path, directory=False) == identity)

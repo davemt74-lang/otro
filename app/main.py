@@ -91,6 +91,10 @@ async def _running_services(_: FastAPI):
         operator_worker_runtime.start()
         yield
     finally:
+        from .services.owned_music_r7 import player as owned_player
+        owned_player.shutdown()
+        from .services import gnm_jobs_r7
+        gnm_jobs_r7.shutdown()
         operator_worker_runtime.stop()
         food_monster_auto_sync.scheduler.stop()
         vrss.stop()

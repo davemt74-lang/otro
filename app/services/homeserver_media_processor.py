@@ -3,7 +3,7 @@ import json, os, secrets, shutil, sqlite3, subprocess, threading, time, uuid
 from pathlib import Path
 from typing import Any
 from . import homeserver_app_resources, homeserver_app_runtime, homeserver_app_security, homeserver_apps, homeserver_media_server, homeserver_media_tools
-from .private_media_policy import private_media_path
+from .private_media_policy import private_media_path, public_file
 
 APP_KEY="vp3.media-processor"
 CONTRACT="vp3.media-processor.v1"
@@ -256,7 +256,7 @@ def resolve_derivative(derivative_id:str)->tuple[Path,dict[str,Any]]:
     rel=Path(str(row["relative_path"]))
     target=(root/rel).resolve()
     if (root not in target.parents or not target.is_file() or target.is_symlink()
-            or private_media_path(target) or target.stat().st_nlink!=1):
+            or not public_file(target)):
         raise MediaProcessorError("Derivative file is unavailable.",404)
     return target,dict(row)
 

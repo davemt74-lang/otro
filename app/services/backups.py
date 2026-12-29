@@ -743,7 +743,8 @@ def recover_interrupted_stage() -> None:
 
 
 def stage_restore(source: BinaryIO, original_name: str = "backup.zip") -> dict[str, Any]:
-    with RESTORE_LOCK:
+    from .workload_r7 import reserve
+    with reserve("recovery", memory=0, disk=0), RESTORE_LOCK:
         recover_interrupted_stage()
         try:
             return _stage_restore(source, original_name)

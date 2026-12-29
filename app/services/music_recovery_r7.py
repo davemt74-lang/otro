@@ -1,9 +1,9 @@
 """HomeServer retention of an already-issued personal music unit.
 
-This local service accepts a manifest from the trusted issuance adapter. It
-does not sell, claim, decode, execute, enroll devices or grant playback. An
-approved offline reader must separately prove license, owner, trust history
-and corrections under Format 1.0. No ordinary restore can publish this vault.
+This local service accepts a manifest from the trusted issuance adapter.
+An installed offline reader must independently verify the owner grant.
+Nothing in an archive runs as code or confers authority by itself. No
+ordinary restore can publish this vault.
 """
 from __future__ import annotations
 
@@ -210,3 +210,44 @@ class MusicKit:
             independent = (cold and proof.clean_restore is True and type(original_volume) is int
                            and original_volume >= 0 and original_volume != self.identity[0])
             return _status(verified,local,cold,independent)
+
+
+class OfflineKitReader:
+    """Adapter between the immutable owner kit and the installed Format 1.0 reader.
+
+    The local host supplies independent pins and the listener's transient
+    secret. Neither an archived executable nor a key inside the kit is loaded.
+    IDs use the lowercase hexadecimal form of the corresponding 16 bytes.
+    This proves decode on this launch only. A separate cold-start witness and
+    a separate backup drill are required for the stronger status indicators.
+    """
+    def __init__(self, *, trust, unlock_secret, installed_reader_sha256, installed_decoder_sha256):
+        self.trust = trust
+        self.secret = unlock_secret
+        self.pins = {"reader": installed_reader_sha256, "decoder": installed_decoder_sha256}
+
+    def __call__(self, manifest, files, installation):
+        import io
+        from .vp3_reader_r7 import Album, require
+
+        for name, expected in self.pins.items():
+            require(storage._digest(files[name]) == expected, "installed_reader_mismatch")
+        require(storage._digest(files["trust"]) == self.trust.fingerprint, "trust_required")
+        issued = manifest.issued
+        with io.BytesIO(files["personal.vp3"]) as stream:
+            album = Album(stream, files["owner.vp3b"], self.secret, self.trust,
+                          retained_corrections=files.get("corrections"))
+            require((issued.listener, issued.unit) == (album.listener.hex(), album.unit.hex()), "wrong_unit")
+            seen = set()
+            for i in range(len(album.tracks)):
+                audio = album.audio(i)
+                if audio.name in seen:
+                    continue
+                count = sum(len(block) for block in album.pcm(i))
+                require(count == 2*audio.detail[1]*audio.samples, "decoder_length")
+                seen.add(audio.name)
+            # Untrusted claims never invalidate independently verified music.
+            # A bad asset digest still prevents a complete-file receipt.
+            verified = not album.damaged
+        return ReaderEvidence(manifest.fingerprint(), issued.listener, installation,
+                              verified, True, True, False, False)

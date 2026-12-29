@@ -21,6 +21,8 @@ a = Analysis(
     pathex=['.'],
     binaries=livekit_binaries + sounddevice_binaries + cv2_binaries + playwright_binaries,
     datas=[
+        ('contracts/vision/*.json', 'contracts/vision'),
+        ('contracts/vision/gnm_worker.py', 'contracts/vision'),
         ('database/schema.sql', 'database'),
         ('database/knowledge_collections.sql', 'database'),
         ('database/food_monster_connections.sql', 'database'),

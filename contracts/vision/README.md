@@ -14,7 +14,7 @@ The first command reports every option and missing pin. With a staging root the 
 | Option | Evidence and limits |
 | --- | --- |
 | MediaPipe Pose | Tasks Vision 0.10.14, both WASM implementations, float16 model v1, license and notice match the [Cloud asset set](https://github.com/davemt74-lang/software/tree/789f8521b02fcb1fcca13acf19d0fd134755f291/assets/mediapipe). |
-| Face and hands | Google object generations and lengths identify candidates. SHA-256 and local notices still need review. Both options stay blocked. |
+| Face and hands | Exact pinned Google generations and SHA-256 match the [face](https://huggingface.co/litert-community/MediaPipe-FaceLandmarker) and [hand](https://huggingface.co/litert-community/MediaPipe-HandLandmarker-Full) model cards. Require NOTICE-MOTION-R7.txt and the same runtime as pose. File preflight alone does not qualify inference. |
 | GNM core | [google-gnm 3.0.0](https://github.com/google/GNM/blob/69a73d4e70c0daacdb2af9e71cc8e52260868781/pyproject.toml) and its license are pinned separately from v4.0 weights. The local wheel is a build target with no certified bytes yet. |
 | Models | Each Google repository revision, path, length and hash comes from its revision-specific file inventory and checksums. Model hashes were compared to LFS metadata. JSON sidecars were checked against the published hashes. Weight bytes have not been exercised locally. |
 | Expression and fitting | Both Head bases and the learned mapper with metadata are required for bidirectional conversion. Large landmarks and the head regressor are required together for likeness. The small landmark model is a separate check. Multi-frame CPU JAX qualification remains independent. |

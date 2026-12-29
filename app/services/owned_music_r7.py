@@ -1,0 +1,232 @@
+"""A single private PC output. No dependency on catalog, Chat or control leases."""
+from __future__ import annotations
+
+from secrets import token_urlsafe
+import threading
+import time
+
+from .vp3_reader_r7 import Album, integer, require
+
+
+class Speaker:
+    """Blocking PortAudio writes. Only a completed write advances the playhead."""
+    def __init__(self, rate, channels):
+        from .device_audio import _sounddevice, config
+        self.backend = _sounddevice()
+        self.device = config().output_device
+        self.route = self._route()
+        self.stream = self.backend.RawOutputStream(samplerate=rate, channels=channels,
+                                                    dtype="int16", device=self.device, blocksize=0)
+        try:
+            self.stream.start()
+        except Exception:
+            self.stream.close()
+            raise
+        self.next_check = time.monotonic()+0.5
+
+    def _route(self):
+        from .device_audio import config
+        item = self.backend.query_devices(config().output_device, kind="output")
+        return item.get("index"), item.get("name"), item.get("hostapi")
+
+    def write(self, pcm):
+        if time.monotonic() >= self.next_check:
+            require(self._route() == self.route, "output_changed")
+            self.next_check = time.monotonic()+0.5
+        return self.stream.write(pcm)
+
+    def close(self):
+        try:
+            self.stream.stop()  # Drain queued samples before a microphone opens.
+        finally:
+            self.stream.close()
+
+
+class Player:
+    """Use-once session. This process owns progress, including during a page refresh."""
+    def __init__(self, output=Speaker):
+        self.output = output
+        self.lock = threading.RLock()
+        self.album = self.sink = self.decoder = self.thread = None
+        self.ticket = ""
+        self.holds = set()
+        self.voices = 0
+        self.playing = self.repeat = False
+        self.reason = None
+        self.positions = {}
+        self.epoch = 0
+        self.index = 0
+        self.underruns = 0
+
+    def install(self, album: Album, expected):
+        with self.lock:
+            require(expected == self.ticket and not self.album, "close_first")
+            self.epoch += 1
+            self.album = album
+            self.index = self.underruns = 0
+            self.reason = None
+            self.ticket = token_urlsafe(24)
+            return self.status()
+
+    def _key(self):
+        return self.album.listener, self.album.unit, self.album.tracks[self.index][0]
+
+    @property
+    def sample(self):
+        return self.positions.get(self._key(), 0)
+
+    def _drain(self):
+        sink, self.sink = self.sink, None
+        if sink:
+            try:
+                sink.close()
+            except Exception:
+                self.playing = False
+                self.reason = "output_uncertain"
+                raise
+
+    def close(self):
+        with self.lock:
+            self.playing = self.repeat = False
+            try:
+                self._drain()
+            finally:
+                self.decoder = None
+                if self.album:
+                    self.album.stream.close()
+                self.album = None
+                self.positions.clear()
+                self.ticket = ""
+
+    def shutdown(self):
+        try:
+            self.close()
+        except Exception:
+            # An unavailable output must not prevent the remaining shutdown
+            # sequence, including the private-store and backup workers.
+            pass
+
+    def hold(self, source):
+        with self.lock:
+            self.holds.add(source)
+            self._drain()
+
+    def release(self, source):
+        with self.lock:
+            self.holds.discard(source)
+
+    def voice(self, active):
+        with self.lock:
+            self.voices = max(0, self.voices+(1 if active else -1))
+
+    def status(self):
+        with self.lock:
+            if not self.album:
+                return {"state": "empty", "ticket": ""}
+            a = self.album.audio(self.index)
+            return dict(state="paused" if self.holds or not self.playing else "playing",
+                        reason=self.reason or ("microphone" if self.holds else None),
+                        track=self.index, sample=self.sample, rate=a.detail[0], length=a.samples, requested=self.playing,
+                        ticket=self.ticket, epoch=self.epoch, repeat=self.repeat, underruns=self.underruns,
+                        incomplete=bool(self.album.damaged), use_once=True)
+
+    def act(self, token, action, value=None, *, epoch=None):
+        with self.lock:
+            require(token and token == self.ticket and self.album, "stale")
+            if epoch is not None and action not in ("close", "pause"):
+                require(integer(epoch) == self.epoch, "view_changed")
+            if action == "close":
+                self.close()
+            elif action == "pause":
+                self.playing = False
+                self._drain()
+            elif action == "repeat":
+                require(type(value) is bool)
+                self.repeat = value
+            elif action in ("seek", "select"):
+                target = self.index if action == "seek" else integer(value, 0, len(self.album.tracks)-1)
+                a = self.album.audio(target)
+                require(a.name not in self.album.damaged, "damaged_track")
+                if action == "seek":
+                    integer(value, 0, a.samples-1)
+                self._drain()
+                self.index = target
+                if action == "seek":
+                    self.positions[self._key()] = value
+                elif self.sample == a.samples:
+                    self.positions[self._key()] = 0
+                self.decoder = self.reason = None
+            elif action == "play":
+                a = self.album.audio(self.index)
+                require(a.name not in self.album.damaged, "damaged_track")
+                require(self.sample < a.samples and self.reason != "output_uncertain", "choose_position")
+                self.playing, self.reason = True, None
+                if not self.thread or not self.thread.is_alive():
+                    self.thread = threading.Thread(target=self._run, name="owned-music", daemon=True)
+                    self.thread.start()
+            else:
+                raise ValueError("unsupported")
+            self.epoch += 1
+            return self.status()
+
+    def pump(self):
+        """Write at most one frame. Control changes apply between committed frames."""
+        with self.lock:
+            if not self.playing or self.holds:
+                return False
+            a = self.album.audio(self.index)
+            if not self.decoder:
+                self.decoder = self.album.pcm(self.index, self.sample)
+            data = next(self.decoder)
+            if self.voices:
+                import numpy as np
+                data = (np.frombuffer(data, dtype="<i2")//5).astype("<i2").tobytes()
+            if not self.sink:
+                self.sink = self.output(*a.detail[:2])
+            if self.sink.write(data):
+                self.underruns += 1
+            self.positions[self._key()] = self.sample+len(data)//(a.detail[1]*2)
+            if self.sample == a.samples:
+                self.epoch += 1
+                self.decoder = None
+                if not self.repeat and self.index+1 == len(self.album.tracks):
+                    self.playing = False
+                    self._drain()
+                else:
+                    nxt = self.index if self.repeat else self.index+1
+                    b = self.album.audio(nxt)
+                    if b.name in self.album.damaged:
+                        self.playing = False
+                        self.reason = "damaged_track"
+                        self._drain()
+                    else:
+                        if a.detail[:2] != b.detail[:2]:
+                            self._drain()
+                        self.index = nxt
+                        self.positions[self._key()] = 0
+            return True
+
+    def _run(self):
+        while True:
+            with self.lock:
+                if not self.playing:
+                    self.thread = None
+                    return
+                try:
+                    wrote = self.pump()
+                except Exception:
+                    # Output may have disappeared mid-write. Avoid automatic
+                    # replay of a frame whose audible position is uncertain.
+                    self.playing, self.decoder = False, None
+                    self.reason = "output_uncertain"
+                    self.epoch += 1
+                    try:
+                        self._drain()
+                    except Exception:
+                        pass
+                    self.thread = None
+                    return
+            time.sleep(0 if wrote else 0.02)
+
+
+player = Player()

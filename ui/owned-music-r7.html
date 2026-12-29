@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en"><head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Music · HomeServer</title>
+  <link rel="stylesheet" href="/assets/owned-music-r7.css">
+  <script src="/assets/owned-music-r7.js" defer></script>
+</head>
+<body>
+<main>
+  <header><a href="/">HomeServer</a><span>Private listener · This PC</span></header>
+  <h1>Music</h1>
+  <p id="message" role="status" aria-live="polite">Checking the local reader…</p>
+  <section id="open" hidden>
+    <h2>Open .vp3</h2>
+    <p>Choose a personal VP3 or Stoneward purchase and the matching listener backup. Playback uses this PC’s speakers. Keep your original files and store the unlock secret separately.</p>
+    <form autocomplete="off">
+      <label>Personal copy<input id="media" type="file" accept=".vp3" required></label>
+      <label>Listener backup<input id="backup" type="file" accept=".vp3b" required></label>
+      <label>Unlock secret<input id="secret" type="password" minlength="43" maxlength="43" autocomplete="new-password" required></label>
+      <button id="unlock" disabled>Open for this session</button>
+    </form>
+  </section>
+  <section id="active" hidden>
+    <div class="artist" id="artist"></div>
+    <h2 id="release"></h2>
+    <p id="details"></p>
+    <label>Track<select id="tracks"></select></label>
+    <nav id="tabs" aria-label="Album information"></nav>
+    <article aria-live="off" id="content"></article>
+    <footer>
+      <label id="time" for="seek"></label>
+      <input type="range" id="seek" min="0" value="0" aria-label="Track position">
+      <div class="row">
+        <button id="play">Play</button>
+        <button id="back">Restart</button>
+        <button id="loop" aria-pressed="false">Repeat</button>
+        <button id="close">Close &amp; lock</button>
+      </div>
+      <p>Playback continues when this tab closes. Choose Close &amp; lock before changing listeners.</p>
+    </footer>
+  </section>
+</main>
+</body></html>

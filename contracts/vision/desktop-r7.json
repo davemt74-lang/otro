@@ -15,14 +15,16 @@
     "face": {
       "groups": [
         "tasks",
-        "face"
+        "face",
+        "motion_notices"
       ],
       "offline_cpu_check": "Check 478 landmarks, 52 face scores and the missing-face case."
     },
     "hands": {
       "groups": [
         "tasks",
-        "hand"
+        "hand",
+        "motion_notices"
       ],
       "offline_cpu_check": "Check 21 landmarks per hand, handedness and occlusion."
     },
@@ -177,9 +179,9 @@
         "path": "face_landmarker.task",
         "version": "float16/1",
         "bytes": 3758596,
-        "sha256": null,
+        "sha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
         "origin": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task?generation=1683136941916318",
-        "license": null
+        "license": "Apache-2.0"
       }
     ],
     "hand": [
@@ -187,9 +189,9 @@
         "path": "hand_landmarker.task",
         "version": "float16/1",
         "bytes": 7819105,
-        "sha256": null,
+        "sha256": "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1",
         "origin": "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task?generation=1682480004222387",
-        "license": null
+        "license": "Apache-2.0"
       }
     ],
     "python": [
@@ -319,6 +321,16 @@
         "bytes": 33613623,
         "sha256": "92b12b276fa9612c529ff58ff68847691ba31ec3551f498f8f7e32a5dc544229",
         "origin": "https://huggingface.co/google/gnm-v4/resolve/8d61589a34a9d2edbaf29a36bf280421f3aab632/v4_0/gnm_openxr_head.npz",
+        "license": "Apache-2.0"
+      }
+    ],
+    "motion_notices": [
+      {
+        "path": "NOTICE-MOTION-R7.txt",
+        "version": "1",
+        "bytes": 832,
+        "sha256": "cdb9fff26a9ce1f09ffc646f20f4df1bf5083c9c8c0ba8d5d1bf9f66aaedcb64",
+        "origin": "https://github.com/davemt74-lang/software/blob/codex/homeserver-r7-phase1/assets/mediapipe/NOTICE-MOTION-R7.txt",
         "license": "Apache-2.0"
       }
     ]

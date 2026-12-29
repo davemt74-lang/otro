@@ -50,6 +50,7 @@
         <strong>One-click, fail-closed:</strong>
         HomeServer uses an embedded reviewed catalog, HTTPS-only sources, SHA-256 verification, safe archive extraction and rollback on failed updates. Apps install only inside HomeServer's private data directory.
       </div>
+      <div id="gnmPanel"></div>
       <div class="local-apps-toolbar" role="group" aria-label="Local Apps filter">
         <button class="button secondary active" type="button" data-local-app-filter="all">All</button>
         <button class="button secondary" type="button" data-local-app-filter="installed">Installed</button>
@@ -152,6 +153,7 @@
     const container = document.getElementById('localAppsCatalog');
     if (container && !state.data) container.innerHTML = '<div class="panel empty-state">Loading Local Apps…</div>';
     try {
+      window.vp3Gnm?.refresh();
       state.data = await window.api('/api/v1/control/local-apps');
       render();
     } catch (error) {

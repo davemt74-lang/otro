@@ -13,7 +13,7 @@ from typing import Any
 
 from ..config import settings
 from ..database import db
-from .private_media_policy import private_media_path
+from .private_media_policy import private_media_path, private_media_bytes, public_file
 from .knowledge import KnowledgeImportError, SUPPORTED_EXTENSIONS, _replace_chunks, extract_text
 
 
@@ -312,7 +312,7 @@ def _discover_files(root: Path, recursive: bool, patterns: list[str]) -> list[tu
                     if not _is_within(resolved, root) or _is_internal_path(resolved):
                         continue
                     stat = resolved.stat()
-                    if not resolved.is_file():
+                    if not public_file(resolved):
                         continue
                 except (OSError, RuntimeError):
                     continue
@@ -331,7 +331,7 @@ def _discover_files(root: Path, recursive: bool, patterns: list[str]) -> list[tu
             try:
                 resolved = candidate.resolve(strict=True)
                 stat = resolved.stat()
-                if not resolved.is_file() or _is_internal_path(resolved):
+                if not public_file(resolved) or _is_internal_path(resolved):
                     continue
             except (OSError, RuntimeError):
                 continue
@@ -352,6 +352,8 @@ def _read_file(path: Path) -> tuple[bytes, str, int, int]:
                 status_code=413,
             )
         data = path.read_bytes()
+        if private_media_bytes(data):
+            raise KnowledgeImportError("Private or linked inputs cannot be indexed.")
         after = path.stat()
     except KnowledgeImportError:
         raise
@@ -511,7 +513,8 @@ def scan_source(source_id: int) -> dict[str, Any]:
         current_paths = {relative for _, relative, _, _ in candidates}
         # Exclusion is not evidence that a previously tracked source was deleted.
         missing = {key: value for key, value in tracked.items()
-                   if key not in current_paths and not private_media_path(root / key)}
+                   if key not in current_paths and not private_media_path(root / key)
+                   and (not (root / key).exists() or public_file(root / key))}
         missing_by_hash: dict[str, list[dict[str, Any]]] = {}
         for row in missing.values():
             digest = str(row.get("content_hash") or "")

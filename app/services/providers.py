@@ -288,6 +288,7 @@ def _generate_ollama_step(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None,
     cancellation_token: CancellationToken | None = None,
+    *, exact_local: bool = False,
 ) -> dict[str, Any]:
     url = normalize_loopback_url(provider["base_url"])
     request_body: dict[str, Any] = {
@@ -324,6 +325,12 @@ def _generate_ollama_step(
     message = payload.get("message") if isinstance(payload, dict) else None
     if not isinstance(message, dict):
         raise ProviderError("Ollama returned an invalid chat response.")
+    if exact_local:
+        from .local_executor_r7 import local, require
+        require(local(payload) and payload.get("model")==model and payload.get("done") is True
+                and message.get("role")=="assistant" and not payload.get("error")
+                and all(type(payload.get(k)) is int and 0<=payload[k]<=2**31-1
+                        for k in ("prompt_eval_count","eval_count")))
     content = str(message.get("content") or "").strip()
     tool_calls = _normalize_ollama_tool_calls(message)
     if not content and not tool_calls:

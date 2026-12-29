@@ -1,0 +1,173 @@
+"""Local owner only. Opaque encrypted input, local speaker output, no audio URL."""
+from __future__ import annotations
+
+import base64
+import json
+import shutil
+import tempfile
+import threading
+
+from fastapi import APIRouter, Request
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
+
+from .config import settings
+from .private_storage_api import _unique
+from .services.owned_music_r7 import player
+from .services.vp3_reader_r7 import Album, MAX_FILE, Trust, integer, require
+
+router = APIRouter(prefix="/api/v1/control/owned-music-r7")
+HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+# Release inputs. No deployed authority or retained trust snapshot was supplied.
+# Do not replace either pin with user input, an environment variable or album bytes.
+PINNED_ROOT = None
+TRUST_SNAPSHOT = None
+_loading = threading.Lock()
+_rendering = threading.Lock()
+
+
+def _authorized(request, kind):
+    from .security import owner_session_matches
+    host = request.headers.get("host", "")
+    return (request.client and request.client.host == "127.0.0.1"
+            and host in {f"127.0.0.1:{settings.port}", f"localhost:{settings.port}"}
+            and request.headers.get("origin") == f"http://{host}"
+            and request.headers.get("sec-fetch-site", "same-origin") == "same-origin"
+            and request.headers.get("x-vp3-local") == "owned-music-r7"
+            and request.headers.get("content-type", "").split(";")[0] == kind
+            and owner_session_matches(request.cookies.get("homeserver_owner")))
+
+
+def _trust():
+    require(PINNED_ROOT and TRUST_SNAPSHOT, "trust_required")
+    return Trust(PINNED_ROOT, TRUST_SNAPSHOT)
+
+
+def _describe(a, track):
+    current = a.tracks[integer(track, 0, len(a.tracks)-1)]
+    tabs = a.tabs+current[8]
+    return dict(title=a.release[0], artist=a.release[1], approved=a.approved,
+                tracks=[dict(title=t[5], enabled=t[7] not in a.damaged) for t in a.tracks],
+                custom=a.release[8], tabs=[row[1] for row in tabs],
+                evidence=a.evidence.get(current[0], []), gap=a.evidence_gap,
+                cover=a.release[6] is not None, description=a.release[7] is not None)
+
+
+def _tab(a, track, index, slide):
+    current = a.tracks[integer(track, 0, len(a.tracks)-1)]
+    tabs = a.tabs+current[8]
+    if index == "cover":
+        kind, value = "photos", [a.release[6]]
+    elif index == "description":
+        kind, value = "notes", a.release[7]
+    else:
+        kind, _, _, value = tabs[integer(index, 0, len(tabs)-1)]
+    if kind == "custom":
+        return dict(pairs=value)
+    if kind == "photos":
+        asset = a.assets[value[integer(slide, 0, len(value)-1)]]
+        return dict(image=base64.b64encode(a._small(asset)).decode("ascii"),
+                    alt=asset.detail[2], caption=asset.detail[3], count=len(value))
+    if kind == "credits" and a.has_findings:
+        raise ValueError("evidence_unavailable")
+    asset = a.assets[value]
+    return {"cues" if asset.kind == "cues" else "text": a._small(asset)}
+
+
+def _dispatch(data):
+    require(type(data) is dict)
+    if set(data) == {"action", "ticket", "track", "index", "slide"} and data["action"] == "tab":
+        # Rendering an image can outlast several audio frames. Bound concurrent
+        # rendering without holding up playback, mic pause or listener lock.
+        require(_rendering.acquire(False), "loading")
+        try:
+            with player.lock:
+                require(data["ticket"] == player.ticket and player.album, "stale")
+                album = player.album
+            tab = _tab(album, data["track"], data["index"], data["slide"])
+            with player.lock:
+                require(data["ticket"] == player.ticket and album is player.album, "stale")
+                return tab
+        finally:
+            _rendering.release()
+    with player.lock:
+        if data == {"action": "status"}:
+            return dict(player.status(), configured=bool(PINNED_ROOT and TRUST_SNAPSHOT))
+        require(data.get("ticket") == player.ticket and player.album, "stale")
+        if set(data) == {"action", "ticket", "track"} and data["action"] == "describe":
+            return _describe(player.album, data["track"])
+        require(set(data) == {"action", "ticket", "value", "epoch"})
+        return player.act(data["ticket"], data["action"], data["value"], epoch=integer(data["epoch"]))
+
+
+def _fail(exc):
+    code = str(exc)
+    if code not in {"locked", "claim_needed", "unsupported", "trust_required", "stale",
+                    "choose_position", "close_first", "damaged_track", "evidence_unavailable",
+                    "space_required", "loading", "view_changed"}:
+        code = "unavailable"
+    return JSONResponse({"error": code}, 409, HEADERS)
+
+
+@router.post("")
+async def control(request: Request):
+    if not _authorized(request, "application/json"):
+        return JSONResponse({"error": "denied"}, 403, HEADERS)
+    try:
+        raw = bytearray()
+        async for chunk in request.stream():
+            require(len(chunk)+len(raw) <= 1024)
+            raw.extend(chunk)
+        data = json.loads(raw, object_pairs_hook=_unique)
+        result = await run_in_threadpool(_dispatch, data)
+        require(_authorized(request, "application/json"))
+        return JSONResponse(result, headers=HEADERS)
+    except Exception as exc:
+        return _fail(exc)
+
+
+@router.post("/open")
+async def open_copy(request: Request):
+    """Use once. Stage only ciphertext. Credentials stay in transient memory."""
+    kind = "application/octet-stream"
+    if not _authorized(request, kind):
+        return JSONResponse({"error": "denied"}, 403, HEADERS)
+    if not _loading.acquire(False):
+        return _fail(ValueError("loading"))
+    credentials = bytearray()
+    source = None
+    try:
+        trust = _trust()
+        require(player.status()["state"] == "empty", "close_first")
+        length = integer(int(request.headers["content-length"]), 46, MAX_FILE+557)
+        require(shutil.disk_usage(tempfile.gettempdir()).free >= length+(256 << 20), "space_required")
+        source = tempfile.TemporaryFile("w+b", prefix="vp3-staging-")
+        remaining = length
+        async for chunk in request.stream():
+            remaining -= len(chunk)
+            require(remaining >= 0)
+            if len(credentials) < 2:
+                n = min(len(chunk), 2-len(credentials))
+                credentials.extend(chunk[:n])
+                chunk = chunk[n:]
+            if len(credentials) == 2 and len(chunk):
+                declared = integer(int.from_bytes(credentials, "big"), 1, 512)
+                require(length-45-declared <= MAX_FILE)
+            if len(credentials) >= 2 and len(chunk):
+                n = min(len(chunk), 45+declared-len(credentials))
+                credentials.extend(chunk[:n])
+                if len(chunk) > n:
+                    await run_in_threadpool(source.write, chunk[n:])
+        require(remaining == 0 and len(credentials) >= 46 and _authorized(request, kind))
+        album = await run_in_threadpool(Album, source, bytes(credentials[45:]), bytes(credentials[2:45]), trust)
+        require(_authorized(request, kind))
+        state = player.install(album, "")
+        source = None
+        return JSONResponse(state, headers=HEADERS)
+    except Exception as exc:
+        return _fail(exc)
+    finally:
+        credentials[:] = bytes(len(credentials))
+        _loading.release()
+        if source is not None:
+            source.close()

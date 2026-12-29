@@ -22,3 +22,7 @@ tzdata==2025.2
 
 # VRSS origin-bound authenticated follow exchange.
 cryptography==50.0.2
+
+# Format 1.0 owner profile HPKE (with associated data) and raw MP3 packets.
+pycryptodomex==3.23.0
+av==16.1.0

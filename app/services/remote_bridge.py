@@ -552,6 +552,12 @@ def dispatch_remote_request(operation: str, payload: dict | None, bearer_token: 
         if op.startswith('agent.missions.'):
             return {"status": 403, "ok": False, "payload": {"detail": str(exc)}}
         raise
+    if op in ("worker.submit","worker.status"):
+        from .worker_executor_r7 import handle
+        try:
+            return {"status":200,"ok":True,"payload":handle(op,body,token)}
+        except Exception:
+            return {"status":409,"ok":False,"payload":{"detail":"Local preparation could not be confirmed."}}
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     base_url = f"http://{settings.host}:{settings.port}"
 
@@ -1302,13 +1308,45 @@ def dispatch_remote_request(operation: str, payload: dict | None, bearer_token: 
         if op == "pair.status":
             return _local_response(client.post("/api/v1/pairing/status", json=body))
         if op == "agent.chat":
-            return _local_response(client.post("/api/v1/chat", json=body, headers=headers))
+            exact="chat_model_v1" in body
+            if exact:
+                identity=_direct_identity(token,{"agent.chat"})
+                if (identity.get("app_key")!="vp3" or body.get("cloud_allowed") is not False
+                        or not body.get("delegation") or not body.get("chat_model_v1")):
+                    raise RemoteBridgeError("A private VP3 model selection is required.")
+            reply=_local_response(client.post("/api/v1/chat", json=body, headers=headers))
+            if exact and reply["ok"]:
+                current=_direct_identity(token,{"agent.chat"})
+                result=reply["payload"]
+                if (current!=identity or not isinstance(result,dict)
+                        or result.get("chat_model_v1")!=body["chat_model_v1"]
+                        or result.get("model")!=body["chat_model_v1"]
+                        or result.get("provider")!="ollama" or result.get("fallback") is not False):
+                    raise RemoteBridgeError("The selected model was not verified.")
+            return reply
         if op == "federation.registry":
             _direct_identity(token, {"agent.chat"})
             return {"status": 200, "ok": True, "payload": federated_data.registry()}
         if op == "agent.infer.local":
             _direct_identity(token, {"agent.chat"})
             messages = _bounded_remote_messages(body.get("messages"))
+            if "execution_r7" in body:
+                from .local_executor_r7 import Route
+                identity=_direct_identity(token,{"agent.chat"})
+                if identity.get("app_key")!="vp3" or set(body)!={"messages","execution_r7"}:
+                    raise RemoteBridgeError("Private inference requires the current VP3 grant.")
+                try:
+                    route=Route.resolve(body["execution_r7"])
+                    generated=route.generate(messages)
+                    if not generated["content"] or generated["tool_calls"]:
+                        raise providers.ProviderError("Expected a stateless result.")
+                except providers.ProviderError:
+                    return {"status":503,"ok":False,"payload":{"detail":"Requested local inference unavailable."}}
+                if identity!=_direct_identity(token,{"agent.chat"}):
+                    raise RemoteBridgeError("The private inference grant changed.")
+                return {"status":200,"ok":True,"payload":{
+                    "reply":generated["content"],"stateless":True,"tools_enabled":False,
+                    **route.receipt(generated["usage"])}}
             try:
                 generated = providers.generate_ollama(messages)
             except providers.ProviderError as exc:
@@ -1836,6 +1874,7 @@ class RemoteBridgeWorker:
                 "version": settings.version,
                 "capabilities": capabilities,
                 "approval_deadline_r7": True,
+                "executor_r7": True,
                 "results": pending_results,
             },
         )

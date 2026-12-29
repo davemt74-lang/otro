@@ -1,0 +1,508 @@
+"""One-time test keys and locally encoded, non-musical signal markers only."""
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+import io
+from pathlib import Path
+from secrets import token_bytes as rand
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zlib
+
+import av
+import numpy as np
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from Cryptodome.Protocol import DH, HPKE
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.services.vp3_reader_r7 import Album, BLOCK, SAMPLES, Trust, canonical, decode, digest
+
+
+def new_id():
+    return rand(16)
+
+
+def code(number, size):
+    return number.to_bytes(size, "big")
+
+
+def markers(rate, channels, variable, seconds):
+    count = seconds*rate
+    signal = np.zeros((channels, count), dtype=np.int16)
+    signal[0, 47::3091] = 23000
+    if channels == 2:
+        signal[1, 286::5011] = -12000
+    # The variable stream alternates two approved bit rates at independent
+    # frame boundaries. Every seek in this fixture has an empty reservoir.
+    layout = "mono" if channels == 1 else "stereo"
+    def encode(bps):
+        encoder = av.CodecContext.create("libmp3lame", "w")
+        encoder.sample_rate, encoder.bit_rate = rate, bps
+        encoder.layout, encoder.format = layout, "s16p"
+        encoder.options = {"reservoir": "0"}
+        source = av.AudioFrame.from_ndarray(signal, format="s16p", layout=layout)
+        source.sample_rate = rate
+        return list(map(bytes, encoder.encode(source)+encoder.encode(None)))
+    packets = encode(192000)
+    if variable:
+        packets[1::2] = encode(128000)[1::2]
+    seek = [[i, sum(map(len, packets[:i]))] for i in range(0, len(packets), 200)]
+    return b"".join(packets), [rate, channels, len(packets), 933, 712, seek]
+
+
+@dataclass
+class Copy:
+    media: bytes
+    backup: bytes
+    password: bytes
+    root: bytes
+    snapshot: bytes
+    offset: int
+    corrections: bytes | None = None
+
+    def open(self):
+        return Album(io.BytesIO(self.media), self.backup, self.password, Trust(self.root, self.snapshot),
+                     retained_corrections=self.corrections)
+
+
+def issue(rate=44100, channels=2, variable=False, seconds=17, *, states=(), edit=lambda *_: None):
+    """Ephemeral publisher, personal owner and two wrappers for one recording."""
+    signers = {role: Ed25519PrivateKey.generate() for role in ("root", "publisher", "distribution", "purchase", "evidence")}
+    keys = {role: sk.public_key().public_bytes_raw() for role, sk in signers.items()}
+    ids = {role: digest(pk)[:16] for role, pk in keys.items()}
+
+    def sign(role, kind, body):
+        msg = [kind, ids[role], body]
+        return msg+[signers[role].sign(canonical(["VP3/1/record"]+msg))]
+    publisher, issuer = new_id(), new_id()
+    trusted = [[ids[k], keys[k], k, {"publisher": publisher, "evidence": issuer}.get(k), "active"]
+               for k in ("publisher", "distribution", "purchase", "evidence")]
+    trust = canonical(sign("root", "trust", [1, 1, 100, trusted]))
+
+    unit, holder, listener, edition, root, content, revision, audio, notes, lyrics, o1, o2 = [new_id() for _ in range(12)]
+    mp3, info = markers(rate, channels, variable, seconds)
+    caption = b"Private test notes. "*12
+    cue = canonical([[5, 60, "<img src=x>"], [75, 300, "2"]])
+    assets, storage, chunks = [], [], []
+    for k, kind, raw, metadata in ((audio, "mp3", mp3, info), (notes, "text", caption, None),
+                                    (lyrics, "cues", cue, None)):
+        assets.append([k, kind, len(raw), digest(raw), metadata])
+        data = zlib.compress(raw) if kind == "text" else raw
+        parts = [data[i:i+BLOCK] for i in range(0, len(data), BLOCK)]
+        storage.append([k, int(kind == "text"), len(data), [digest(p) for p in parts]])
+        chunks.extend(parts)
+    rows = [[o1, content, revision, 1, 1, "Markers", None, audio, [["lyrics", "Cues", None, lyrics]]],
+            [o2, content, revision, 1, 2, "Markers", None, audio, [["notes", "Notes", None, notes]]]]
+    release = ["Output checks", "Fixture", None, None, None, 0, None, None, []]
+    part = [new_id(), new_id(), "mix", "unknown", "unknown", None, None, [], None, ["unknown"]]
+    origins = [[1, content, revision, audio, "unknown", [o1, o2], [part]]]
+    children = [[1, new_id(), root, unit, row[0], 3] for row in rows]
+    body = [1, publisher, edition, 120, "album", release, rows, [], assets, origins, []]
+    updates = []
+    if states:
+        fact_key, statement = new_id(), new_id()
+        fact = [1, statement, issuer, edition, content, revision, audio, digest(mp3), None, None, None,
+                "declared", "mix", "Original", "declaration", "1.0", 120, ["Timing unknown"]]
+        raw = canonical(sign("evidence", "fact", fact))
+        assets.append([fact_key, "fact", len(raw), digest(raw), None])
+        storage.append([fact_key, 0, len(raw), [digest(raw)]])
+        chunks.append(raw)
+        body[-1].append([statement, fact_key])
+        source = parent = digest(raw)
+        for serial, state in enumerate(states, 1):
+            replacement = None
+            if state == "corrected":
+                fact[1], fact[13], fact[16] = new_id(), "Correction", 121+serial
+                replacement = sign("evidence", "fact", fact.copy())
+            change = [1, issuer, edition, statement, source, serial, parent, 122+serial, state, replacement, None]
+            signed = sign("evidence", "update", change)
+            updates.append(signed)
+            parent = digest(canonical(signed))
+    edit(body, children, storage)
+    approval = sign("publisher", "edition", body)
+    directory = canonical([1, unit, root, children, approval, storage, []])
+    start = len(directory)+128
+    size = start+sum(len(p)+16 for p in chunks)
+    h = b"VP3M\r\n\x1a\n\x01\0\0\0"+code(len(directory)+16, 4)+code(size, 8)+ids["distribution"]+bytes(8)
+    k = rand(32)
+    box = AESGCM(k)
+    index = box.encrypt(bytes(12), directory, b"VP3/1/index"+h)
+    seal = signers["distribution"].sign(b"VP3/1/seal"+h+index)
+    binding = digest(h+index+seal)
+    factory = h+index+seal+b"".join(box.encrypt(code(j, 12), p, b"VP3/1/block"+binding+code(j, 4)+code(len(p), 4))
+                                    for j, p in enumerate(chunks, 1))
+    private = X25519PrivateKey.generate()
+    pk = private.public_key().public_bytes_raw()
+    recipient = digest(canonical(["VP3/1/holder", unit, holder, 1, pk]))
+    grant = canonical(sign("purchase", "license", [1, new_id(), unit, root, edition, digest(canonical(approval)),
+                                                    binding, digest(factory), holder, 1, recipient, 3, 121, k]))
+    prefix = b"VP3L\x01\0\0\0"
+    hpke = HPKE.new(receiver_key=DH.import_x25519_public_key(pk), aead_id=HPKE.AEAD.AES256_GCM,
+                    info=b"VP3/1/license"+binding)
+    payload = (code(len(grant), 4)+grant).ljust(65480, b"\0")
+    envelope = prefix+hpke.enc+hpke.seal(payload, auth_data=prefix+h)
+    secret = rand(32)
+    a = b"VP3B\x01\0\0\0"+rand(12)
+    owner = canonical([1, listener, 1, private.private_bytes_raw(), pk])
+    backup = a+AESGCM(secret).encrypt(a[8:], owner, b"VP3/1/backup"+a)
+    corrections = None
+    if updates:
+        prefix = b"VP3U\x01\0\0\0"
+        box = HPKE.new(receiver_key=DH.import_x25519_public_key(pk), aead_id=HPKE.AEAD.AES256_GCM,
+                       info=b"VP3/1/update"+binding)
+        timeline = canonical([1, binding, list(reversed(updates))+[updates[0]]])
+        corrections = prefix+box.enc+box.seal(timeline, auth_data=prefix+h)
+    return Copy(factory+envelope, backup, base64.urlsafe_b64encode(secret).rstrip(b"="),
+                keys["root"], trust, start, corrections)
+
+
+class ReaderTest(unittest.TestCase):
+    def test_signed_release_history(self):
+        signer = Ed25519PrivateKey.generate()
+        root = signer.public_key().public_bytes_raw()
+        publisher = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+        namespace = new_id()
+        original = [digest(publisher)[:16], publisher, "publisher", namespace, "active"]
+        retired = original[:4]+["retired"]
+        compromised = original[:4]+["compromised"]
+        issued = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+        purchase = [digest(issued)[:16], issued, "purchase", None, "active"]
+
+        def snapshot(gen, entries):
+            msg = ["trust", digest(root)[:16], [1, gen, 100, entries]]
+            return canonical(msg+[signer.sign(canonical(["VP3/1/record"]+msg))])
+
+        first = snapshot(2, [original])
+        second = snapshot(3, [purchase, retired])
+        self.assertEqual(Trust.release_upgrade(root, first, first).generation, 2)
+        verified = Trust.release_upgrade(root, first, second)
+        self.assertEqual(verified.public(original[0], "publisher", namespace), publisher)
+        for bad in (snapshot(1, [original]), snapshot(2, [retired]), snapshot(3, [purchase]),
+                    snapshot(3, [original[:3]+[new_id(), "active"]]),
+                    snapshot(3, [original[:2]+["evidence", namespace, "active"]]),
+                    second[:-1], snapshot(3, [original, retired])):
+            with self.assertRaises(ValueError):
+                Trust.release_upgrade(root, first, bad)
+        revoked = snapshot(3, [compromised])
+        with self.assertRaises(ValueError):
+            Trust.release_upgrade(root, first, revoked).public(original[0], "publisher", namespace)
+        with self.assertRaises(ValueError):
+            Trust.release_upgrade(root, revoked, snapshot(4, [original]))
+
+    def test_trim_seek_block_and_repeat(self):
+        for rate, channels, variable in ((44100, 2, False), (48000, 1, True), (48000, 2, True), (44100, 1, False)):
+            with self.subTest(rate=rate, channels=channels, variable=variable):
+                album = issue(rate, channels, variable).open()
+                self.assertFalse(album.damaged)
+                asset = album.audio(0)
+                self.assertGreater(asset.size, BLOCK)
+                continuous = b"".join(album.pcm(0))
+                self.assertEqual(len(continuous), asset.samples*2*channels)
+                self.assertGreater(np.max(np.frombuffer(continuous, dtype="<i2")), 2000)
+                for position in (2, 211*SAMPLES+3, asset.samples//2, asset.samples-1):
+                    jump = b"".join(album.pcm(1, position))
+                    self.assertEqual(digest(jump), digest(continuous[position*2*channels:]))
+                self.assertNotEqual(album.tracks[0][0], album.tracks[1][0])
+                self.assertEqual(album._small(album.assets[album.tracks[0][8][0][3]])[0][2], "<img src=x>")
+
+    def test_wire_refusals(self):
+        from dataclasses import replace
+        f = issue(seconds=1)
+        for changed in (replace(f, password=issue(seconds=1).password), replace(f, root=rand(32)),
+                        replace(f, media=f.media[:-1]), replace(f, media=f.media+b"x"),
+                        replace(f, media=f.media[:-65536]), replace(f, media=f.media[:-32]+rand(32)),
+                        replace(f, media=f.media[:30]+rand(8)+f.media[38:])):
+            with self.assertRaises(ValueError):
+                changed.open()
+        for raw in (b"\x18\0", b"\xa0", b"\x9f\xff", b"\x81"*20+b"\x01", b"\x00\x00"):
+            self.assertRaises(ValueError, decode, raw)
+        for mutate in (lambda m, c, s: c[1].__setitem__(1, c[0][1]),
+                       lambda m, c, s: c[0].__setitem__(5, 1), lambda m, c, s: m.__setitem__(6, []),
+                       lambda m, c, s: m[6][0].__setitem__(8, [["script", "bad", None, ""]]),
+                       lambda m, c, s: s[0].__setitem__(1, 1)):
+            with self.assertRaises(ValueError):
+                issue(seconds=1, edit=mutate).open()
+
+    def test_corrected_and_withdrawn_statement_across_both_occurrences(self):
+        for states in (("corrected",), ("corrected", "withdrawn"), ("corrected", "disputed", "confirmed")):
+            f = issue(seconds=1, states=states)
+            sold = digest(f.media)
+            album = f.open()
+            self.assertFalse(album.evidence_gap or album.damaged)
+            for track in album.tracks:
+                if states[-1] == "withdrawn":
+                    self.assertNotIn(track[0], album.evidence)
+                else:
+                    self.assertEqual(album.evidence[track[0]][0]["credit"], "Correction")
+            f.corrections = f.corrections[:-1]
+            damaged = f.open()
+            self.assertTrue(damaged.evidence_gap)
+            self.assertFalse(damaged.evidence)
+            self.assertEqual(digest(f.media), sold)
+            self.assertEqual(next(damaged.pcm(0)), next(album.pcm(0)))
+
+    def test_recovered_files_decode_with_independent_pins(self):
+        from app.services import music_recovery_r7 as recovery
+        from app.services import vp3_reader_r7 as reader
+        f = issue(seconds=1, states=("corrected",))
+        a = f.open()
+        listener = a.listener.hex()
+        offered = recovery.Issued("vp3", "gift", "line1", 1, a.unit.hex(), listener)
+        files = {"personal.vp3": f.media, "owner.vp3b": f.backup, "trust": f.snapshot,
+                 "incident": b"synthetic incident history", "corrections": f.corrections,
+                 "reader": Path(reader.__file__).read_bytes(),
+                 "decoder": Path(av.codec.context.__file__).read_bytes()}
+        members = tuple(sorted((k, len(raw), digest(raw).hex()) for k, raw in files.items()))
+        m = recovery.Manifest(offered, 1, members)
+        with tempfile.TemporaryDirectory() as target:
+            path = Path(target).resolve()/"private-r7"/"music"
+            path.mkdir(parents=True)
+            key = rand(32)
+            def open_kit():
+                return recovery.MusicKit(path, listener, key, authorize=lambda x: x == m,
+                                         owner=lambda user, local: user == listener and local == "test")
+            self.assertFalse(open_kit().retain(m, files, initialize=True)["local_playback"])
+            def verify(secret):
+                proof = recovery.OfflineKitReader(trust=Trust(f.root, f.snapshot), unlock_secret=secret,
+                                                  installed_reader_sha256=digest(files["reader"]).hex(),
+                                                  installed_decoder_sha256=digest(files["decoder"]).hex())
+                return open_kit().review(m, installation="test", reader=proof)
+            self.assertRaises(ValueError, verify, b"wrong")
+            valid = verify(f.password)
+            self.assertTrue(valid["local_playback"] and valid["file_verified"])
+            self.assertFalse(valid["remote_grants"] or valid["backup_verified"] or valid["available_offline"])
+
+    def test_damage_localized(self):
+        f = issue()
+        f.media = f.media[:f.offset]+rand(8)+f.media[f.offset+8:]
+        a = f.open()
+        self.assertIn(a.audio(0).name, a.damaged)
+        self.assertRaises(ValueError, next, a.pcm(1))
+        self.assertIn("Private", a._small(a.assets[a.tracks[1][8][0][3]]))
+
+
+class OutputTest(unittest.TestCase):
+    def test_61_seconds_mic_call_duck_replay_and_device_loss(self):
+        from app.services import device_audio
+        from app.services.owned_music_r7 import Player
+        from types import SimpleNamespace
+        samples = bytearray()
+        class TestSpeaker:
+            def __init__(self, rate, channels):
+                pass
+            def write(self, data):
+                samples.extend(data)
+                return False
+            def close(self):
+                pass
+        class TestMic:
+            def __init__(self, **kwargs):
+                pass
+            def start(self):
+                pass
+            def stop(self):
+                pass
+            def close(self):
+                pass
+
+        album = issue(48000, 1, True, 63).open()
+        expected = b"".join(album.pcm(0))
+        play = Player(output=TestSpeaker)
+        self.addCleanup(play.close)
+        token = play.install(album, "")["ticket"]
+        play.playing = True  # Deterministic output clock for this test.
+        for _ in range(16):
+            self.assertTrue(play.pump())
+        with patch.object(device_audio, "_owned", play), \
+                patch.object(device_audio, "_sounddevice", return_value=SimpleNamespace(RawInputStream=TestMic)):
+            capture = device_audio.DeviceAudio()
+            capture.start_capture()
+            frozen = play.sample
+            self.assertFalse(play.pump())
+            capture.cancel_capture()
+            self.assertEqual(play.sample, frozen)
+            self.assertTrue(play.pump())
+            capture.start_stream_capture(lambda *_: None)
+            self.assertFalse(play.pump())
+            capture.stop_stream_capture()
+            self.assertTrue(play.pump())
+        self.assertEqual(samples, expected[:len(samples)])
+        start = len(samples)
+        play.voice(True)
+        play.pump()
+        play.voice(False)
+        quiet = np.frombuffer(expected[start:len(samples)], dtype="<i2")//5
+        self.assertEqual(samples[start:], quiet.tobytes())
+        start = len(samples)
+        while play.sample < 61*48000:
+            play.pump()
+        # A replaced remote ticket and an independent controller going
+        # offline cannot stop a local listener or switch the occurrence.
+        self.assertRaises(ValueError, play.act, "other", "close")
+        self.assertEqual(play.status()["state"], "playing")
+        play.pump()
+        self.assertEqual(samples[start:], expected[start:len(samples)])
+        play.act(token, "seek", album.audio(0).samples-1)
+        stale = play.epoch
+        play.pump()
+        self.assertRaises(ValueError, play.act, token, "seek", 177, epoch=stale)
+        self.assertEqual(samples[-2:], expected[-2:])
+        self.assertEqual((play.index, play.sample), (1, 0))
+        self.assertEqual(len(play.positions), 2)
+        play.act(token, "repeat", True)
+        play.act(token, "seek", album.audio(1).samples-1)
+        play.pump()
+        self.assertEqual((play.index, play.sample), (1, 0))
+        with patch.object(play.sink, "write", side_effect=OSError):
+            play._run()
+        self.assertEqual(play.status()["reason"], "output_uncertain")
+        self.assertRaises(ValueError, play.act, token, "play")
+        play.act(token, "close")
+        new = play.install(issue(seconds=1).open(), "")["ticket"]
+        self.assertNotEqual(token, new)
+        self.assertRaises(ValueError, play.act, token, "seek", 1)
+        self.assertEqual(play.sample, 0)
+
+    def test_restored_index_and_renamed_upload(self):
+        from app.services import homeserver_media_server as media, knowledge
+        from app.services.private_media_policy import public_file, private_media_path
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            path = root/"ordinary.mp3"
+            path.write_bytes(b"ordinary")
+            self.assertTrue(public_file(path))
+            for reserved in ("vp3-vault/test.mp3", "vp3-staging/clip.wav", "test.VP3U", "cover.vp3t.png"):
+                self.assertTrue(private_media_path(reserved))
+            with patch.object(media, "_ensure_app"), patch.object(media.homeserver_app_resources, "sqlite_path",
+                    return_value=root/"fixture.db"), closing(media._connect()) as db:
+                db.execute("INSERT INTO media_roots(root_id,label,root_path) VALUES('r','R',?)", (str(root),))
+                db.execute("""INSERT INTO media_items(media_id,root_id,relative_path,file_name,title,media_type,
+                              mime_type,extension,size_bytes,mtime_ns,scan_generation)
+                              VALUES ('id','r','ordinary.mp3','ordinary.mp3','test','audio','audio/mpeg','.mp3',8,0,1)""")
+                count = lambda: db.execute("SELECT count(*) FROM public_media_items").fetchone()[0]
+                self.assertEqual(count(), 1)
+                for signature in (b"VP3M", b"VP3B", b"VP3U"):
+                    path.write_bytes(signature+bytes(4))
+                    self.assertFalse(public_file(path))
+                    self.assertEqual(count(), 0)
+                    self.assertRaises(knowledge.KnowledgeImportError, knowledge.extract_text, "ordinary.txt",
+                                      path.read_bytes())
+                self.assertEqual(db.execute("SELECT count(*) FROM media_items").fetchone()[0], 1)
+
+    def test_disconnected_or_disguised_source_preserves_public_queue_privately(self):
+        from app.services import homeserver_media_server as media, homeserver_music_server as music
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root/"tracks"
+            source.mkdir()
+            file = source/"example.mp3"
+            file.write_bytes(b"public-test")
+            with patch.object(media, "_ensure_app"), patch.object(music, "_ensure_app"), \
+                    patch.object(media, "_require_files_permission"), \
+                    patch.object(media.homeserver_app_resources, "enforce_sqlite_quota"), \
+                    patch.object(media.homeserver_app_resources, "sqlite_path", side_effect=lambda app, name: root/name):
+                rid = media.add_root(str(source))["root"]["root_id"]
+                self.assertEqual(media.scan(rid)["library_count"], 1)
+                music.sync()
+                mid = music.tracks()["tracks"][0]["media_id"]
+                music.favorite(mid)
+                music.queue_add(mid)
+                source.rename(root/"offline")
+                self.assertEqual(media.scan(rid)["library_count"], 1)
+                self.assertEqual(music.sync()["tracks"], 0)
+                self.assertFalse(music.queue()["queue"])
+                (root/"offline").rename(source)
+                media.scan(rid)
+                self.assertTrue(music.queue()["queue"])
+                file.write_bytes(b"VP3M-test")
+                self.assertFalse(music.queue()["queue"])
+                self.assertEqual(media.scan(rid)["library_count"], 0)
+                self.assertEqual(music.sync()["tracks"], 0)
+                self.assertEqual(music.favorites()["count"], 0)
+                self.assertRaises(music.MusicServerError, music.playback, "play", mid)
+                file.write_bytes(b"public-test")
+                media.scan(rid)
+                music.sync()
+                self.assertEqual(music.favorites()["count"], 1)
+                self.assertEqual(music.queue()["queue"][0]["media_id"], mid)
+
+    def test_tab_does_not_block_playback_or_disclose_after_lock(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from app import owned_music_api_r7 as api
+        self.addCleanup(api.player.close)
+        album = issue(seconds=1).open()
+        state = api.player.install(album, "")
+        entered, resume = Event(), Event()
+        command = dict(ticket=state["ticket"], action="tab", track=0, index=0, slide=0)
+        tab = api._tab
+
+        def slow(*args):
+            ready = tab(*args)
+            entered.set()
+            self.assertTrue(resume.wait(3))
+            return ready
+
+        with patch.object(api, "_tab", slow), ThreadPoolExecutor(max_workers=2) as pool:
+            result = pool.submit(api._dispatch, command)
+            try:
+                self.assertTrue(entered.wait(1))
+                with self.assertRaisesRegex(ValueError, "loading"):
+                    api._dispatch(command)
+                self.assertEqual(pool.submit(api.player.status).result(1)["ticket"], state["ticket"])
+                pool.submit(api.player.close).result(1)
+            finally:
+                resume.set()
+            with self.assertRaisesRegex(ValueError, "stale"):
+                result.result(1)
+
+    def test_local_owner_api(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app import owned_music_api_r7 as api
+        app = FastAPI()
+        app.include_router(api.router)
+        self.addCleanup(api.player.close)
+        f = issue(seconds=1)
+        origin = "http://127.0.0.1:4377"
+        url = "/api/v1/control/owned-music-r7"
+        payload = code(len(f.backup), 2)+f.password+f.backup+f.media
+        headers = {"Origin": origin, "X-VP3-Local": "owned-music-r7", "Content-Type": "application/octet-stream"}
+        # No owner profile is initialized by the test. Use the disposable cookie check.
+        from types import SimpleNamespace
+        fake = SimpleNamespace(owner_session_matches=lambda s: s == "owner")
+        with patch.dict(sys.modules, {"app.security": fake}), TestClient(app, base_url=origin) as c:
+            # Starlette test transport identifies itself as testclient.
+            from starlette.requests import Request
+            with patch.object(Request, "client", SimpleNamespace(host="127.0.0.1")):
+                self.assertEqual(c.post(url+"/open", content=payload, headers=headers).status_code, 403)
+                c.cookies.set("homeserver_owner", "owner")
+                self.assertEqual(c.post(url+"/open", content=payload,
+                    headers=headers | {"Origin": "https://third.invalid"}).status_code, 403)
+                with patch.object(api, "PINNED_ROOT", None):
+                    self.assertEqual(c.post(url+"/open", content=payload, headers=headers).json()["error"],
+                                     "trust_required")
+                with patch.object(api, "PINNED_ROOT", f.root), patch.object(api, "TRUST_SNAPSHOT", f.snapshot):
+                    result = c.post(url+"/open", content=payload, headers=headers)
+                    self.assertEqual(result.status_code, 200, result.text)
+                    self.assertIn("no-store", result.headers["cache-control"])
+                    token = result.json()["ticket"]
+                    headers["Content-Type"] = "application/json"
+                    view = c.post(url, headers=headers, json=dict(ticket=token, action="describe", track=0)).json()
+                    self.assertEqual(len(view["tracks"]), 2)
+                    line = c.post(url, headers=headers, json=dict(ticket=token, action="tab", track=0,
+                                                                    index=0, slide=0)).json()
+                    self.assertEqual(line["cues"][0][2], "<img src=x>")
+                    self.assertNotIn(f.password.decode(), str(result.json()))
+                    self.assertEqual(c.post(url, headers=headers, json=dict(ticket=token, action="close",
+                                                                                  epoch=result.json()["epoch"], value=None)).json()["state"], "empty")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

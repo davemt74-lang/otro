@@ -16,7 +16,7 @@ from typing import Any
 from ..config import settings
 from ..database import db
 from . import app_scopes
-from .private_media_policy import private_media_path
+from .private_media_policy import private_media_path, private_media_bytes
 from .knowledge import _normalize_text, _replace_chunks
 
 _SOURCE_KEY = re.compile(r"^[A-Za-z0-9._:-]{8,160}$")
@@ -157,6 +157,9 @@ def _asset_intact(asset: dict[str, Any]) -> bool:
             return False
         digest = hashlib.sha256()
         with path.open("rb") as handle:
+            if private_media_bytes(handle.read(4)):
+                return False
+            handle.seek(0)
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(chunk)
         return digest.hexdigest() == str(asset.get("sha256") or "")
@@ -490,6 +493,9 @@ def commit_asset_upload(identity: dict[str, Any], *, upload_id: str) -> dict[str
             raise KnowledgeBackupError(f"Recording upload is incomplete ({actual_size}/{expected_size} bytes).", 409)
         digest = hashlib.sha256()
         with part_path.open("rb") as handle:
+            if private_media_bytes(handle.read(4)):
+                raise KnowledgeBackupError("Private packages are not recording inputs.", 403)
+            handle.seek(0)
             while True:
                 chunk = handle.read(1024 * 1024)
                 if not chunk:

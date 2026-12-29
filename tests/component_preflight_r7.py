@@ -120,7 +120,7 @@ class DependencyGraph(unittest.TestCase):
                 self.assertNotIn(path, seen)
                 seen.add(path)
                 self.assertTrue(item["origin"].startswith("https://"))
-                if group not in {"face", "hand"} and not path.startswith("wheels/google_gnm-"):
+                if not path.startswith("wheels/google_gnm-"):
                     self.assertGreater(item["bytes"], 0)
                     self.assertRegex(item["sha256"], "^[0-9a-f]{64}$")
                     self.assertTrue(item["license"])
@@ -129,7 +129,29 @@ class DependencyGraph(unittest.TestCase):
             summary = vision.assess(self.data, name)
             self.assertFalse(summary["installation_enabled"])
             self.assertFalse(summary["staged_files_verified"])
-            self.assertEqual(bool(summary["file_blockers"]), name != "pose")
+            self.assertEqual(bool(summary["file_blockers"]), name not in {"pose", "face", "hands"})
+
+    def test_motion_options_require_their_own_bundle_and_shared_notice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for group in ("tasks", "motion_notices", "face", "hand"):
+                for item in self.groups[group]:
+                    p = root / item["path"]
+                    p.parent.mkdir(exist_ok=True)
+                    payload = p.name.encode()
+                    p.write_bytes(payload)
+                    item.update(bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest())
+            for option in ("face", "hands"):
+                report = vision.assess(self.data, option, root)
+                self.assertEqual(report["verified_files"], 9)
+                self.assertTrue(report["staged_files_verified"])
+                self.assertFalse(report["installation_enabled"])
+            (root / "face_landmarker.task").write_bytes(b"hand_landmarker.task")
+            self.assertFalse(vision.assess(self.data, "face", root)["staged_files_verified"])
+            self.assertTrue(vision.assess(self.data, "hands", root)["staged_files_verified"])
+            (root / "NOTICE-MOTION-R7.txt").unlink()
+            for option in ("face", "hands"):
+                self.assertIn("NOTICE-MOTION-R7.txt", vision.assess(self.data, option, root)["file_blockers"])
 
     def test_separate_mapping_and_likeness_inputs(self):
         self.assertTrue({"gnm_head", "gnm_openxr_head", "gnm_head_pca_to_openxr", "lite"}.issubset(

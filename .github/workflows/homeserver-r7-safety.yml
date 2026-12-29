@@ -26,6 +26,15 @@ on:
       - 'app/services/remote_bridge.py'
       - 'app/services/verified_transfer_r7.py'
       - 'app/services/music_recovery_r7.py'
+      - 'app/services/gnm_*'
+      - 'app/gnm_api_r7.py'
+      - 'app/services/workload_r7.py'
+      - 'app/services/*executor_r7.py'
+      - 'app/services/vp3_*_r7.py'
+      - 'app/services/owned_music_r7.py'
+      - 'app/owned_music_api_r7.py'
+      - 'ui/gnm-r7.js'
+      - 'ui/owned-music-r7.*'
       - 'app/services/upgrade_recovery_r7.py'
       - 'app/services/local_app*.py'
       - 'app/services/vp3_scheduling_connector.py'
@@ -53,9 +62,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [source, package, browser]
+        suite: [source, package, browser, gnm]
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,6 +93,10 @@ jobs:
           node tests/private_client_ui_r7.mjs
           python tests/private_display_r7.py
           python tests/private_flow_r7.py
+          python tests/owned_music_browser_r7.py
+      - name: Test pinned GNM install and offline CPU work with a disposable profile
+        if: matrix.suite == 'gnm'
+        run: python -B tests/gnm_windows_r7.py
       - name: Assemble a disposable Windows binary
         if: matrix.suite == 'package'
         run: python -m PyInstaller --clean --noconfirm HomeServer.spec
