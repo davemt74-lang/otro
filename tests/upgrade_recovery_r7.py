@@ -44,7 +44,9 @@ class Rehearsal(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=workspace.name)
         self.addCleanup(self.tmp.cleanup)
-        self.home = Path(self.tmp.name)
+        # Windows TEMP may use an 8.3 path. The installer records a resolved
+        # absolute target. Use the same identity in the offline rehearsal.
+        self.home = Path(self.tmp.name).resolve(strict=True)
         old = settings.data_dir
         object.__setattr__(settings, "data_dir", self.home)
         self.addCleanup(object.__setattr__, settings, "data_dir", old)
@@ -131,7 +133,7 @@ class Rehearsal(unittest.TestCase):
         target = self.home / 'HomeServer.exe'
         target.write_bytes(b"new-version")
         current = component_packages.digest(target)
-        payload = dict(target_exe=str(target),version=settings.version,previous_version=settings.version,
+        payload = dict(target_exe=str(target.resolve(strict=True)),version=settings.version,previous_version=settings.version,
                        previous_sha256='0'*64,target_sha256=current,operation='test',checkpoint=point,
                        package_id=1,catalog={})
         payload['rollback_backup_name'] = point['name']
@@ -192,7 +194,7 @@ class Rehearsal(unittest.TestCase):
         target.write_bytes(b"previous")
         folder = settings.runtime_dir / 'updates' / 'apply-2'
         folder.mkdir(parents=True)
-        payload = dict(target_exe=str(target), version='next', previous_version=settings.version,
+        payload = dict(target_exe=str(target.resolve(strict=True)), version='next', previous_version=settings.version,
                        previous_sha256=component_packages.digest(target), target_sha256='a'*64,
                        operation='u2',checkpoint=point,package_id=2,catalog={})
         restore_io.write_json(folder.parent / 'pending-update.json',payload)

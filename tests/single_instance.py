@@ -12,15 +12,20 @@ from desktop.single_instance import SingleInstance  # noqa: E402
 
 
 with tempfile.TemporaryDirectory(prefix="homeserver-single-instance-") as data_dir:
+    assert not SingleInstance.existing_supervisor(data_dir)
     first = SingleInstance(data_dir)
     second = SingleInstance(data_dir)
     assert first.acquire() is True
     try:
+        if sys.platform == "win32":
+            assert SingleInstance.existing_supervisor(data_dir)
+            assert not SingleInstance.existing_supervisor(Path(data_dir) / "unrelated")
         assert second.acquire() is False
     finally:
         first.release()
 
     third = SingleInstance(data_dir)
+    assert not SingleInstance.existing_supervisor(data_dir)
     assert third.acquire() is True
     third.release()
 

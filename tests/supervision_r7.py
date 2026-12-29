@@ -59,7 +59,11 @@ def check_crash(command: list[str], data: Path, build: str, owner: str) -> None:
         try:
             initial = ready("")
             for arg in ("--supervise", "--background"):
-                assert subprocess.run([*command, arg], cwd=ROOT, timeout=60).returncode == BUSY
+                code = subprocess.run([*command, arg], cwd=ROOT, timeout=60).returncode
+                assert code == BUSY, ("duplicate launch", arg, code, "expected", BUSY,
+                                      "same writer", read("supervised-writer.json")==initial)
+                assert process.poll() is None and read("supervised-writer.json")==initial
+                print("PASS duplicate",arg,"returned busy and preserved the active writer",flush=True)
             assert read("supervised-writer.json") == initial
             saved = client.post("/api/v1/control/memory",
                                 json={"memory_key": "r7-supervise", "content": LANDMARK,

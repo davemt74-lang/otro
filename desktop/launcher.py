@@ -40,6 +40,11 @@ def _show_launch_error(message: str) -> None:
 BOOTSTRAP_STATE = None
 SUPERVISED_ATTEMPT = None
 if __name__ == "__main__":
+    if sys.argv[1:] in (["--supervise"], ["--background"]):
+        from desktop.single_instance import SingleInstance
+        if SingleInstance.existing_supervisor(os.environ.get("HOMESERVER_DATA_DIR", "")):
+            from desktop.supervision import BUSY
+            raise SystemExit(BUSY)
     if "--supervise" in sys.argv or "--supervised-worker" in sys.argv:
         from desktop import supervision
         try:

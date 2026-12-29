@@ -23,6 +23,30 @@ class SingleInstance:
         self._fd: int | None = None
         self._path = Path(data_dir) / "runtime" / ("supervisor.lock" if supervisor else "instance.lock")
 
+    @classmethod
+    def existing_supervisor(cls, data_dir: str | Path) -> bool:
+        """Windows stop-only check. A negative result never grants admission.
+
+        An explicit background launch can be rejected without inspecting
+        SQLite sidecars while the active worker is writing them. Never create
+        a mutex, installation or file as part of this probe.
+        """
+        if os.name != "nt" or not data_dir or not Path(data_dir).is_absolute():
+            return False
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel.OpenMutexW.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        name = cls(data_dir, supervisor=True).name
+        handle = kernel.OpenMutexW(0x00100000, False, name)  # SYNCHRONIZE
+        if not handle:
+            return False
+        kernel.CloseHandle(handle)
+        return True
+
     def acquire(self) -> bool:
         if self._fd is not None:
             return False
