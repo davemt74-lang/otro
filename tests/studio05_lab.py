@@ -203,7 +203,7 @@ def disposable_store(path):
         yield paths[0]
 
 
-def run(cloud, root, via):
+def run(cloud, root, via, *, inspect_reopened=None):
     sources = assets(cloud)
     base = read(cloud/"assets/ddd-room-v1/studio.glb", 2_000_000)
     samples = inputs(base)
@@ -248,6 +248,10 @@ def run(cloud, root, via):
                 require(stored["history"][-1]["editor"] == plan)
                 require(set(stored["history"][-1]["layout"]["objects"]) == set(studio_layout(base)["objects"]))
                 require(b".png" not in encode(stored["history"]) and b"data:image" not in encode(stored["history"]))
+                if inspect_reopened is not None:
+                    # Only the public synthetic geometry goes to the next rehearsal.
+                    inspect_reopened(encode(stored["layout"]), stored["index"])
+                    require(rooms.read(access)["head"] == r1["head"])
                 rooms.reset()
             summary = dict(scope="synthetic Studio 01 only", via=via, maskedFrames=N, metrics=metrics,
                            inputBytes=sum(n for n,_ in binding.parts), candidateSha256=sha,
