@@ -11,6 +11,7 @@ import json
 import re
 import shutil
 import sqlite3
+import stat
 import tempfile
 import uuid
 from contextlib import closing
@@ -298,6 +299,34 @@ def _switch(state: dict) -> dict:
     return _retire(state, state["result"])
 
 
+def check_rollback_space(validated: dict) -> None:
+    """Count originals without following aliases during staging or activation."""
+    volume = settings.data_dir.stat().st_dev
+    if settings.restore_dir.stat().st_dev != volume:
+        raise BackupError("Restore staging and live data must share a volume.")
+    backups._require_directory(settings.data_dir / "knowledge", optional=True)
+    live_bytes = 0
+    for name in _stores(validated["app_data"]["included"]):
+        root = settings.data_dir / name
+        if not present(root):
+            continue
+        todo = [root]
+        while todo:
+            path = todo.pop()
+            info = backups._local_stat(path)
+            if info.st_dev != volume:
+                raise BackupError("A restore store crosses a volume boundary.")
+            if stat.S_ISDIR(info.st_mode):
+                todo.extend(path.iterdir())
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                live_bytes += info.st_size
+            else:
+                raise BackupError("Linked or non-regular restore data requires review.")
+    requested = sum(entry["size"] for entry in validated["manifest"]["files"])
+    if shutil.disk_usage(settings.restore_dir).free < 3 * live_bytes + 2 * requested + 16 * 1024 * 1024:
+        raise BackupError("Not enough space for a verified rollback and restore.", 507)
+
+
 def _make_candidate(validated: dict, request_digest: str) -> dict:
     pending = settings.pending_restore_dir
     manifest = validated["manifest"]
@@ -322,11 +351,7 @@ def _make_candidate(validated: dict, request_digest: str) -> dict:
         raise BackupError("Restore staging and live data must share a volume.")
     state["request"] = request_digest
     _inventory(settings.data_dir, keys)  # Reject links and crossed storage before making a safety copy.
-    live_bytes = sum(entry.stat().st_size for name in keys for path in (settings.data_dir / name,)
-                     for entry in ([path] if path.is_file() else path.rglob("*")) if entry.is_file())
-    requested = sum(entry["size"] for entry in manifest["files"])
-    if shutil.disk_usage(settings.restore_dir).free < 3 * live_bytes + 2 * requested + 16 * 1024 * 1024:
-        raise BackupError("Not enough space for a verified rollback and restore.", 507)
+    check_rollback_space(validated)
     backup = None
     if source == "healthy":
         state["checkpoint"] = backups._checkpoint_live_database()

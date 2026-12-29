@@ -312,6 +312,10 @@ def create_backup(reason: str = "manual") -> dict[str, Any]:
                 )
             with temporary_archive.open("r+b") as handle:
                 os.fsync(handle.fileno())
+            # Do not expose the new point or let it evict an older point
+            # until the completed ZIP passes the actual restore reader.
+            if reason_text not in ("pre-restore", "pre-update-apply"):
+                _extract_and_validate_archive(temporary_archive, root / "verified-copy")
             os.replace(temporary_archive, final_path)
         finally:
             temporary_archive.unlink(missing_ok=True)
@@ -362,25 +366,82 @@ def backup_path(name: str) -> Path:
     return path
 
 
-def _read_manifest_from_archive(path: Path) -> dict[str, Any]:
+def restore_limits() -> dict[str, int]:
+    """Advertise limits actually used by this installation, including metadata."""
+    return {
+        "zip_bytes": settings.max_backup_upload_bytes,
+        "expanded_bytes": settings.max_backup_uncompressed_bytes,
+        "entries": settings.max_backup_entries,
+        "manifest_bytes": _METADATA_LIMIT,
+    }
+
+
+def _inspect_archive(archive: zipfile.ZipFile):
+    """Share entry, path and size validation between listing and extraction."""
+    infos = archive.infolist()
+    if len(infos) > settings.max_backup_entries:
+        raise BackupError("Backup archive contains too many entries.")
+    seen_names: set[str] = set()
+    seen_casefold: set[str] = set()
+    total_uncompressed = 0
+    info_by_name: dict[str, zipfile.ZipInfo] = {}
+    for info in infos:
+        if info.orig_filename != info.filename:
+            raise BackupError("Backup contains an ambiguous archive path.")
+        name = _safe_member_name(info.filename.removesuffix("/"))
+        folded = name.casefold()
+        if name in seen_names or folded in seen_casefold:
+            raise BackupError("Backup archive contains duplicate or Windows-colliding paths.")
+        seen_names.add(name)
+        seen_casefold.add(folded)
+        file_type = stat.S_IFMT(info.external_attr >> 16)
+        if file_type not in (0, stat.S_IFDIR if info.is_dir() else stat.S_IFREG):
+            raise BackupError("Backup archive contains a link or special file.")
+        if info.flag_bits & 0x1:
+            raise BackupError("Encrypted ZIP entries are not supported by this backup format.")
+        if info.is_dir():
+            if info.file_size:
+                raise BackupError("Backup directory unexpectedly contains data.")
+            continue
+        total_uncompressed += int(info.file_size)
+        if total_uncompressed > settings.max_backup_uncompressed_bytes:
+            raise BackupError("Backup archive expands beyond the configured safety limit.")
+        info_by_name[name] = info
+
+    manifest_info = info_by_name.get(MANIFEST_NAME)
+    if manifest_info is None or manifest_info.file_size > _METADATA_LIMIT:
+        raise BackupError("Backup archive is missing a valid manifest.")
+    manifest_bytes = archive.read(manifest_info)
+    manifest = _decode_metadata(manifest_bytes)
+    entries = _validate_manifest_shape(manifest)
+    expected = {entry["path"] for entry in entries}
+    actual = set(info_by_name) - {MANIFEST_NAME}
+    if actual != expected:
+        raise BackupError("Backup archive contents do not match its integrity manifest.")
+
+    if any(info_by_name[entry["path"]].file_size != entry["size"] for entry in entries):
+        raise BackupError("Backup file size does not match its integrity manifest.")
+    return info_by_name, manifest_bytes, manifest, entries, total_uncompressed
+
+
+def _backup_summary(path: Path) -> dict[str, Any]:
     try:
+        size = path.stat().st_size
+        if size > settings.max_backup_upload_bytes:
+            raise BackupError("Backup archive exceeds the restore-upload safety limit.", 413)
         with zipfile.ZipFile(path, "r") as archive:
-            info = archive.getinfo(MANIFEST_NAME)
-            if info.file_size > _METADATA_LIMIT:
-                raise BackupError("Backup manifest is unexpectedly large.")
-            return _decode_metadata(archive.read(info))
+            _, metadata, manifest, _, expanded = _inspect_archive(archive)
+            entry_count = len(archive.infolist())
     except BackupError:
         raise
     except (KeyError, zipfile.BadZipFile, ValueError, RuntimeError, zlib.error, EOFError) as exc:
         raise BackupError("Backup archive does not contain a valid HomeServer manifest.") from exc
-
-
-def _backup_summary(path: Path) -> dict[str, Any]:
-    manifest = _read_manifest_from_archive(path)
-    _validate_manifest_shape(manifest)
     return {
         "name": path.name,
-        "size_bytes": path.stat().st_size,
+        "size_bytes": size,
+        "archive_sizes": {"zip_bytes": size, "expanded_bytes": expanded,
+                          "entries": entry_count, "manifest_bytes": len(metadata)},
+        "verification": "inventory_only",
         "created_at": manifest.get("created_at"),
         "app_version": manifest.get("app_version"),
         "schema_version": manifest.get("schema_version"),
@@ -611,49 +672,7 @@ def _extract_and_validate_archive(archive_path: Path, target_root: Path) -> dict
         if archive_path.stat().st_size > settings.max_backup_upload_bytes:
             raise BackupError("Backup archive exceeds the restore-upload safety limit.", 413)
         with zipfile.ZipFile(archive_path, "r") as archive:
-            infos = archive.infolist()
-            if len(infos) > settings.max_backup_entries:
-                raise BackupError("Backup archive contains too many entries.")
-            seen_names: set[str] = set()
-            seen_casefold: set[str] = set()
-            total_uncompressed = 0
-            info_by_name: dict[str, zipfile.ZipInfo] = {}
-            for info in infos:
-                if info.orig_filename != info.filename:
-                    raise BackupError("Backup contains an ambiguous archive path.")
-                name = _safe_member_name(info.filename.removesuffix("/"))
-                folded = name.casefold()
-                if name in seen_names or folded in seen_casefold:
-                    raise BackupError("Backup archive contains duplicate or Windows-colliding paths.")
-                seen_names.add(name)
-                seen_casefold.add(folded)
-                file_type = stat.S_IFMT(info.external_attr >> 16)
-                if file_type not in (0, stat.S_IFDIR if info.is_dir() else stat.S_IFREG):
-                    raise BackupError("Backup archive contains a link or special file.")
-                if info.flag_bits & 0x1:
-                    raise BackupError("Encrypted ZIP entries are not supported by this backup format.")
-                if info.is_dir():
-                    if info.file_size:
-                        raise BackupError("Backup directory unexpectedly contains data.")
-                    continue
-                total_uncompressed += int(info.file_size)
-                if total_uncompressed > settings.max_backup_uncompressed_bytes:
-                    raise BackupError("Backup archive expands beyond the configured safety limit.")
-                info_by_name[name] = info
-
-            manifest_info = info_by_name.get(MANIFEST_NAME)
-            if manifest_info is None or manifest_info.file_size > _METADATA_LIMIT:
-                raise BackupError("Backup archive is missing a valid manifest.")
-            manifest_bytes = archive.read(manifest_info)
-            manifest = _decode_metadata(manifest_bytes)
-            entries = _validate_manifest_shape(manifest)
-            expected = {entry["path"] for entry in entries}
-            actual = set(info_by_name) - {MANIFEST_NAME}
-            if actual != expected:
-                raise BackupError("Backup archive contents do not match its integrity manifest.")
-
-            if any(info_by_name[entry["path"]].file_size != entry["size"] for entry in entries):
-                raise BackupError("Backup file size does not match its integrity manifest.")
+            info_by_name, manifest_bytes, manifest, entries, total_uncompressed = _inspect_archive(archive)
             target_root.mkdir(parents=True, exist_ok=True)
             _require_directory(target_root)
             if any(target_root.iterdir()):
@@ -680,7 +699,9 @@ def _extract_and_validate_archive(archive_path: Path, target_root: Path) -> dict
                     os.fsync(output.fileno())
                 if written != entry["size"] or digest.hexdigest() != entry["sha256"]:
                     raise BackupError("Backup file failed SHA-256 integrity validation.")
-        return _validate_payload(target_root, manifest, entries)
+        validated = _validate_payload(target_root, manifest, entries)
+        validated["archive_entries"] = len(archive.infolist())
+        return validated
     except BackupError:
         raise
     except (zipfile.BadZipFile, ValueError, RuntimeError, zlib.error, EOFError) as exc:
@@ -764,7 +785,12 @@ def _stage_restore(source: BinaryIO, original_name: str) -> dict[str, Any]:
             settings.max_backup_upload_bytes,
         )
         validated = _extract_and_validate_archive(upload_path, candidate)
+        # Budget activation while the upload, new set and any earlier pending
+        # set are all present. Recheck at restart if the live data has grown.
+        from .restore_runtime import check_rollback_space
+        check_rollback_space(validated)
         state = {
+            "archive_entries": validated["archive_entries"],
             "status": "pending_restart",
             "staged_at": _iso_now(),
             "original_name": Path(str(original_name or "backup.zip")).name[:240],
@@ -834,6 +860,12 @@ def _validate_staged_directory(root: Path) -> dict[str, Any]:
                 or state.get("manifest_sha256") != hashlib.sha256(manifest_bytes).hexdigest()):
             raise BackupError("Pending restore metadata changed or predates integrity checks. Stage the backup again.")
         entries = _validate_manifest_shape(manifest)
+        uploaded = state.get("upload_size_bytes")
+        # Older staged records did not keep a count of optional ZIP directories.
+        count = state.get("archive_entries", len(entries) + 1)
+        if (type(uploaded) is not int or not 0 < uploaded <= settings.max_backup_upload_bytes
+                or type(count) is not int or not len(entries) + 1 <= count <= settings.max_backup_entries):
+            raise BackupError("Pending restore exceeds the configured archive limits.")
         if manifest_size + sum(entry["size"] for entry in entries) > settings.max_backup_uncompressed_bytes:
             raise BackupError("Pending restore exceeds the expansion limit.")
 

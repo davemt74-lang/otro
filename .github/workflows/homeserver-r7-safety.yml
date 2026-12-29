@@ -49,6 +49,9 @@ on:
       - 'tests/*_r7.py'
       - 'tests/*_r7.mjs'
       - 'scripts/check_r7_recovery.py'
+      - 'scripts/check_r7_qualification.py'
+      - 'scripts/verify_recovery_r7.py'
+      - 'app/backups_api.py'
       - 'scripts/private_checkpoints_r7.py'
       - 'scripts/prepare_recovery_python.py'
       - 'tests/restore*.py'
@@ -62,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [source, package, browser, gnm]
+        suite: [source, package, browser, gnm, qualification]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -78,6 +81,9 @@ jobs:
       - name: Run isolated recovery and pairing regressions
         if: matrix.suite == 'source'
         run: python scripts/check_r7_recovery.py
+      - name: Check archive limits, independent recovery evidence, reader and continuity
+        if: matrix.suite == 'qualification'
+        run: python scripts/check_r7_qualification.py
       - name: Check private display and owner controls with synthetic records
         if: matrix.suite == 'browser'
         # The private-store fixture redirects the Windows user profile.
