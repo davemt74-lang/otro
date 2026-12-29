@@ -49,6 +49,25 @@ def fake_run(root,pack,task,payload,check):
     return dict(points=[[0,0,0],[1,2,3]],edges=[[0,1]],pose="neutral",units="m")
 
 
+class IdentityBounds(unittest.TestCase):
+    def test_gmr_vector_and_mesh_bounds(self):
+        import numpy as np
+        from contracts.vision.gnm_worker import bounded_identity, wireframe
+        raw=np.zeros(253,dtype=np.float32)
+        raw[0],raw[1]=7,-3
+        np.testing.assert_array_equal(bounded_identity(raw),raw)
+        scaled=bounded_identity(raw*20)
+        self.assertAlmostEqual(float(np.sqrt(np.mean(scaled**2))),1.5,places=5)
+        np.testing.assert_allclose(scaled[:2]/scaled[0],raw[:2]/raw[0],rtol=1e-6)
+        self.assertRaises(ValueError,bounded_identity,raw[:-1])
+        for bad in (np.nan,np.inf,-np.inf):
+            raw[-1]=bad
+            self.assertRaises(ValueError,bounded_identity,raw)
+        model=type("Head",(),{"num_vertices":17821})()
+        for value in (np.nan,4.1):
+            self.assertRaises(ValueError,wireframe,model,np.full((17821,3),value),"neutral")
+
+
 class GNM(unittest.TestCase):
     def setUp(self):
         path=home/uuid4().hex

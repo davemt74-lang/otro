@@ -29,7 +29,7 @@ CHECKS = (
 
 def check(name: str) -> tuple[str, bool]:
     with tempfile.TemporaryDirectory(prefix="hs7-") as root:
-        env = dict(os.environ, HOME=root, USERPROFILE=root, LOCALAPPDATA=root,
+        env = dict(os.environ, HOME=root, USERPROFILE=root, LOCALAPPDATA=root, PYTHONIOENCODING="utf-8",
                    HOMESERVER_DATA_DIR=str(Path(root) / "isolated"))
         result = subprocess.run([sys.executable, "-B", str(ROOT / "tests" / (name + ".py"))],
                                 cwd=ROOT, env=env, stdout=subprocess.PIPE,
@@ -38,6 +38,10 @@ def check(name: str) -> tuple[str, bool]:
 
 
 def main() -> int:
+    # The Windows runner redirects both ends of this pipe. Keep test output
+    # in UTF-8 through the parent process as well as each child.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     failed = []
     print(f"Python {sys.version.split()[0]}, SQLite {sqlite3.sqlite_version}, {sys.platform}", flush=True)
     # Each probe owns an independent temporary installation. Keep each log

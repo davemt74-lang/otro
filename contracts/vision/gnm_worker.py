@@ -289,6 +289,20 @@ def single_subject(model, image):
     return box
 
 
+def bounded_identity(values):
+    """Use the v4 GMRProcessor identity RMS cap, preserving the fitted direction."""
+    import numpy as np
+    require(values.shape == (253,) and np.isfinite(values).all())
+    # Individual components need not fit a per-axis interval. Accumulate
+    # in double precision to avoid overflow even with large float32 inputs.
+    coeffs = values.astype(np.float64, copy=True)
+    rms = np.sqrt(np.mean(np.square(coeffs)))
+    require(np.isfinite(rms))
+    if rms > 1.5:
+        coeffs *= 1.5 / rms
+    return coeffs.astype(np.float32)
+
+
 def likeness(root, verify, encoded):
     import numpy as np
     head = shape(root, "head")
@@ -320,8 +334,7 @@ def likeness(root, verify, encoded):
         prediction = regressor.predict_from_rois([image], [roi], camera_to_image=camera.crop([roi]))
         require(prediction.identity.shape == (1, 253) and prediction.expression.shape == (1, 383)
                 and str(prediction.gnm_shape_version) == "4.0")
-        coeffs = prediction.identity[0].astype(np.float32, copy=True)
-        require(np.isfinite(coeffs).all() and np.max(np.abs(coeffs)) <= 6)
+        coeffs = bounded_identity(prediction.identity[0])
     finally:
         regressor.backend.close()
     # Leave expression, head motion, original image and identity vectors behind.
