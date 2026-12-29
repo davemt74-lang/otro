@@ -21,7 +21,7 @@ CHECKS = (
     "component_preflight_r7", "local_executor_r7", "role_workload_r7", "gnm_r7", "owned_music_r7",
     "private_store_r7", "protected_commits_r7", "private_hot_journal_r7", "private_owner_r7", "private_history_r7", "private_history_snapshot_r7",
     "private_incidents_r7", "private_relay_r7", "private_channel_r7", "protection_r7", "protection_worker_r7",
-    "system_health_r7", "system_resources_r7",
+    "system_health_r7", "system_resources_r7", "phone_diagnostics_r7",
     "private_purchases_r7", "private_checkpoints_r7", "workspace_sync_r7",
     "private_recovery_r7", "music_recovery_r7", "verified_transfer_r7",
     "upgrade_recovery_r7", "scheduling_receipts_r7", "workspace_sync_v1",

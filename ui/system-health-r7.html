@@ -6,6 +6,10 @@
   <meta name="referrer" content="no-referrer">
   <title>System Health · HomeServer</title>
   <link rel="stylesheet" href="/assets/system-health-r7.css">
+  <link rel="stylesheet" href="/assets/phone-receiver-r7.css">
+  <script src="/assets/phone-evidence-r7.js" defer></script>
+  <script src="/assets/phone-peer-r7.js" defer></script>
+  <script src="/assets/phone-receiver-r7.js" defer></script>
   <script src="/assets/system-health-r7.js" defer></script>
 </head>
 <body>
@@ -30,6 +34,44 @@
         Last observation
         <strong id="observed">Unknown</strong>
         <span id="refresh">Checks every 5 seconds while open</span>
+      </div>
+    </section>
+    <section id="phoneTest" aria-labelledby="phoneTitle">
+      <div class="phone-line">
+        <div>
+          <h2 id="phoneTitle">Connected phone</h2>
+          <p>Check the camera, microphone or both over a direct encrypted connection. No USB webcam required.</p>
+        </div>
+        <button type="button" id="findPhones" disabled>Find phones</button>
+      </div>
+      <div id="phoneOptions" hidden>
+        <div class="phone-line">
+          <label>Source phone<select id="phoneSource"></select></label>
+          <label>Camera<select id="phoneLens">
+            <option value="">Off</option><option value="environment">Rear</option><option value="user">Front</option>
+          </select></label>
+          <label class="mic"><input type="checkbox" id="phoneMic"> Request microphone</label>
+          <button id="phoneInvite" type="button" disabled>Request test</button>
+        </div>
+        <p id="phoneDestination"></p>
+      </div>
+      <div id="phoneReview" hidden>
+        <p>On the selected phone, open Phone settings → Connection health → Test camera &amp; microphone. Enter this one-time key, review the destination and approve each input.</p>
+        <strong id="phoneKey"></strong>
+      </div>
+      <div class="phone-line">
+        <p id="phoneStatus" role="status">Camera and microphone off. Check storage before starting.</p>
+        <button id="phoneStop" type="button" hidden>Stop test</button>
+      </div>
+      <div id="phoneReadings" hidden>
+        <video id="phonePicture" playsinline muted disablepictureinpicture disableremoteplayback hidden></video>
+        <div>
+          <h3>Camera <span id="phoneCameraState">Not tested</span></h3>
+          <p id="phoneCameraDetail"></p>
+          <h3>Microphone <span id="phoneMicState">Not tested</span></h3>
+          <p id="phoneMicDetail"></p>
+          <p id="phoneSync">Sync unverified</p>
+        </div>
       </div>
     </section>
     <div class="grid">

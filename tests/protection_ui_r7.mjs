@@ -99,3 +99,4 @@ try{
 
 // The isolated observation page must work independently of the action panel.
 await import('./system_health_ui_r7.mjs');
+await import('./phone_evidence_r7.mjs');

@@ -47,6 +47,7 @@ from .member_api import router as member_router
 from .storage_api import router as storage_router
 from .private_storage_api import router as private_storage_router
 from .protection_api_r7 import router as protection_router
+from .phone_diagnostics_r7 import router as phone_diagnostics_router
 from .owned_music_api_r7 import router as owned_music_router
 from .gnm_api_r7 import router as gnm_router
 from .health_api import router as health_router
@@ -143,6 +144,7 @@ app.include_router(member_router)
 app.include_router(storage_router)
 app.include_router(private_storage_router)
 app.include_router(protection_router)
+app.include_router(phone_diagnostics_router)
 app.include_router(owned_music_router)
 app.include_router(gnm_router)
 app.include_router(health_router)

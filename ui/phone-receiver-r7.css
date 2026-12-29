@@ -1,0 +1,24 @@
+#phoneTest { scroll-margin-top: 178px; background:white; border:1px solid var(--line); border-radius:16px; margin-top:16px; padding:20px 24px; overflow-wrap:anywhere }
+#phoneTest [hidden] { display:none }
+#phoneTest h2, #phoneTest h3 { margin:0; font-size:1.1rem; line-height:1.35 }
+#phoneTest p { margin:5px 0 0; font-size:.9rem }
+.phone-line { display:flex; gap:10px 16px; flex-wrap:wrap; align-items:center; justify-content:space-between }
+.phone-line>div, #phoneStatus { flex:1 1 260px }
+#phoneOptions, #phoneReadings, #phoneReview { margin-top:15px; padding-top:15px; border-top:1px solid var(--line) }
+#phoneOptions .phone-line { align-items:end; justify-content:start }
+#phoneOptions label { font-size:.9rem; font-weight:600; min-width:0 }
+#phoneOptions label:first-child { flex:1 1 185px }
+#phoneOptions select { display:block; font:inherit; border:1px solid #abc3bf; background:#f7fbfa; border-radius:8px; padding:10px; width:100%; margin-top:4px; color:inherit }
+#phoneOptions .mic { display:flex; align-items:center; gap:6px; min-height:46px }
+#phoneMic { width:19px; height:19px; accent-color:#0d6a60 }
+#phoneStatus { padding-top:5px }
+#phoneStop { margin-top:10px; background:#8b392a }
+#phoneKey { background:#e6f5ef; font:600 clamp(1rem,3vw,1.35rem)/1.7 ui-monospace,monospace; color:#0b574a; border-radius:8px; padding:8px 14px; display:inline-block; margin:12px 0 0; user-select:all; letter-spacing:.05em }
+#phoneReadings { display:flex; align-items:center; flex-wrap:wrap; gap:16px }
+#phoneReadings>div { flex:1 1 290px; min-width:0 }
+#phoneReadings h3 { font-size:.95rem }
+#phoneReadings h3:not(:first-child), #phoneReadings #phoneSync { margin-top:15px }
+#phoneReadings span { color:var(--muted); font-weight:500 }
+#phoneReadings span[data-delivered=true] { color:#09624c; font-weight:650 }
+#phonePicture { background:#182f33; border-radius:10px; object-fit:contain; width:min(100%,290px); max-height:210px }
+@media(max-width:560px){#phoneTest {padding:17px} #phoneTest button {width:100%} #phoneOptions label {flex:1 1 100%}}

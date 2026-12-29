@@ -141,6 +141,7 @@
   function clear(title, advice = 'Keep your original files until protection can be verified.') {
     clearInterval(watch);
     clearTimeout(expiry);
+    window.VP3PhoneReceiverR7?.availability(false);
     render();
     summary(title, advice);
   }
@@ -177,6 +178,13 @@
       render(v);
     }, 1000);
     render(v);
+    const s = v.storage, r = v.resources || {};
+    const expected = s.level === 'protected' ? 2 : s.level === 'local' ? 1 : 0;
+    window.VP3PhoneReceiverR7?.availability(
+      ['unprotected','verification_required'].includes(s.state) && (!s.repair || s.repair.phase === 'verified') &&
+      (expected ? s.copies === expected && s.required === expected && s.pending_count === 0 :
+        s.level === 'unconfigured' && s.state === 'unprotected') &&
+      !below(r.available_bytes, 2048) && !below(r.commit_free_bytes, 2048) && !below(r.disk_free_bytes, 128));
   }
   async function read() {
     if (flight || suspended || locked || document.hidden || window.top !== window.self) return;

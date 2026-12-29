@@ -30,7 +30,8 @@ try {
   await page.route('**/*',async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
     if (request.url() === url) return route.fulfill({contentType:'text/html',body:await asset('system-health-r7.html')});
-    if (request.url() === host + path && /^\/assets\/system-health-r7\.(?:css|js)$/.test(path)) {
+    if (request.url() === host + path &&
+        /^\/assets\/(?:(?:system-health|phone-receiver)-r7\.(?:css|js)|phone-(?:evidence|peer)-r7\.js)$/.test(path)) {
       return route.fulfill({contentType:path.endsWith('.css') ? 'text/css':'text/javascript',body:await asset(path.slice(8))});
     }
     if (request.url() !== host + api) {
