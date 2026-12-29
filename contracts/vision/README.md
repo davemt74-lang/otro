@@ -30,3 +30,15 @@ uv pip compile --only-binary :all: --no-header --format pylock.toml --python-pla
 The shared set has 128 wheels. The LiteRT difference adds two and the prediction difference adds another 19. The lock records the first compatible wheel for each project, its origin, size, published SHA-256 and declared license from distribution metadata or the bundled license. Inspect each license bundle and native dependency before approval. No dependency is added to the HomeServer environment or to hosted app ZIPs. CPython 3.12.16 is a separate prospective worker runtime.
 
 Change manifest hashes in the checker only after reviewing the source revisions, all option memberships, exact file identities and licenses. H5 still requires a bounded worker interface, measured extraction and rollback space, and an offline synthetic CPU run with empty user caches per option. GPU availability is never a prerequisite.
+
+## Phase 5 local owner installation
+
+The H1 audit command above continues to describe the original full research environment. The owner installer uses a separate CPU-only subset. It never installs the unbuilt wheel. It pins the original source ZIP at revision 69a73d4e70c0daacdb2af9e71cc8e52260868781, retains the project's license and extracts only production Python modules. The Windows Python archive and individual wheels are read from the reviewed locks. Native notices are retained. Notebook servers, arbitrary setup hooks, system Python, GPU rendering and video conversion are outside this worker.
+
+In HomeServer open Local Apps and select a package under Google GNM. The displayed free space includes downloads, expansion, temporary storage and a recovery reserve. The previous installation already occupies its own space. All files are verified before the isolated CPU sample. A fresh installation rechecks the tree after that sample. The worker runs offline, has no camera or microphone action and accepts one bounded command over stdin. The Python audit hook reduces incidental network and filesystem I/O. It cannot contain a malicious native library.
+
+Only the owner can approve a proposed local wireframe. The source photo is used in memory. Review expires after ten minutes or loss of the owner session. An accepted result stays separate from replaceable model files. This is a local save and has no independent backup claim. The saved HTTPS owner panel reports installation state only. It never includes fit contents, identity vectors or images.
+
+An interrupted action does not retry itself. Check Local Apps for the receipt and start a fresh request. Repairs use a new directory. Unrecognized files, interrupted staging and changed previous versions are preserved for review. Remove unpublishes the selected package and only cleans a matching managed tree.
+
+The Windows workflow exercises avatar installation, corruption, repair and expression preview on disposable profiles. The optional [verify-likeness] commit marker adds the large synthetic CPU run. Advanced refinement remains unavailable pending a qualified JAX environment. Keep the stock DDD rig and manual controls available.

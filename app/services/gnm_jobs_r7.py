@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 from ..config import settings
-from . import backups, gnm_packs_r7 as packs, private_store as storage, workload_r7 as budget
+from . import backups, gnm_packs_r7 as packs, private_store as storage, restore_io, workload_r7 as budget
 from .gnm_packs_r7 import require
 
 _guard = threading.RLock()
@@ -45,9 +45,16 @@ def _initialize():
     if not box.control.exists():
         require(not _directory().exists(),"state_missing")
         storage._safe(settings.data_dir,directory=True)
-        box.control.mkdir(mode=0o700)
-        with storage._open(box.control,create=True) as db:
-            box._put(db,_ACTIVE,storage._json(dict(active={},latest=None,accepted=None)))
+        # An interrupted first start must leave the final name unclaimed.
+        with budget.reserve("import",memory=8*budget.MIB,disk=2*budget.MIB):
+            tmp=box.control.with_name("gnm-owner-init-"+uuid.uuid4().hex)
+            tmp.mkdir(mode=0o700)
+            initial=dict(active={},latest=None,accepted=None)
+            with storage._open(tmp,create=True) as db:
+                box._put(db,_ACTIVE,storage._json(initial))
+            with storage._open(tmp) as db:
+                require(_get(box,db,_ACTIVE)==initial,"catalog_unverified")
+            restore_io.move(tmp,box.control)
     return box
 
 
@@ -99,7 +106,10 @@ def _root(key):
 
 def _plan(pack):
     plan=packs.descriptor(pack)
-    return {k:v for k,v in plan.items() if k!="rows"}
+    result={k:v for k,v in plan.items() if k!="rows"}
+    if "disk" in plan:
+        result["free_required"]=plan["disk"]+128*budget.MIB
+    return result
 
 
 def status():
@@ -114,10 +124,40 @@ def status():
                 _repair(box,db,index)
                 if index["latest"]:
                     job=_public(_get(box,db,index["latest"]))
+                    if job["id"] in _live and job["state"] not in INFLIGHT:
+                        job["state"]="finishing"
     for plan in plans:
         current=index["active"].get(plan["pack"])
         plan["active"]=current and {k:current[k] for k in ("generation","version","verified","revision")}
     return dict(plans=plans,job=job,accepted=index["accepted"],load=budget.status())
+
+
+def capability():
+    """Package evidence for the authenticated owner connection. No fit or subject activity."""
+    if not _guard.acquire(blocking=False):
+        return {}
+    try:
+        if not (settings.data_dir/"gnm-owner-r7").exists():
+            return {}
+        box=_box()
+        with storage._open(box.control) as db:
+            index=_get(box,db,_ACTIVE)
+            summary={"version":packs.VERSION,"verified":{}}
+            for name,info in index["active"].items():
+                if name in packs._OPTIONS and info["version"]==packs.VERSION:
+                    summary["verified"][name]=int(info["verified"])
+            if index["latest"]:
+                job=_get(box,db,index["latest"])
+                if job["task"]=="install":
+                    summary["state"]=job["state"] if job["id"] in _live or job["state"] not in INFLIGHT else "unresolved"
+                    summary["pack"]=job["pack"]
+                    if job["id"] in _live:
+                        summary["percent"]=min(99,int(job["bytes"]*100/job["download"]))
+            return {"gnm_install_r7":summary}
+    except Exception:
+        return {}
+    finally:
+        _guard.release()
 
 
 def _publish(box, record, sample, check, stamp=None):
@@ -187,7 +227,11 @@ def _work(row, plan, current, payload, revoked):
             if task=="install":
                 _directory().mkdir(exist_ok=True,mode=0o700)
                 storage._safe(_directory(),directory=True)
-                destination=_root(key)
+                candidate=_root(key)
+                # An existing folder is never ours, even with the same operation ID.
+                candidate.mkdir(mode=0o700)
+                identity=storage._safe(candidate,directory=True)
+                destination=candidate
                 stamp=packs.stage(destination,plan,check,progress)
                 sample=packs.run(destination,row["pack"],"verify",{},check)
                 require(stamp==packs.fingerprint(destination,check),"sample_modified_install")
@@ -229,7 +273,7 @@ def _work(row, plan, current, payload, revoked):
                 with storage._open(box.control) as db:
                     if (_get(box,db,_ACTIVE)["active"].get(row["pack"]) or {}).get("generation")==key:
                         return
-                storage._safe(destination,directory=True)
+                require(identity==storage._safe(destination,directory=True),"staging_changed")
                 import shutil
                 shutil.rmtree(destination)
             except Exception:
@@ -251,7 +295,7 @@ def submit(request):
                 and payload["pose"] in ("wave","neutral","bend"),"invalid_pose")
     else:
         require(not payload,"unexpected_input")
-    with _guard:
+    with backups.RESTORE_LOCK, _guard:
         box=_initialize()
         source=hmac.digest(_source_key(),storage._json(request),"sha256").hex()
         with storage._open(box.control,write=True) as db:
@@ -275,7 +319,7 @@ def submit(request):
             row=dict(id=key, pack=pack, task=task, revision=plan["revision"], source=source,
                      generation=request["generation"], session=_start, claim=uuid.uuid4().hex, attempt=1,
                      started=now, deadline=now+(MAX_TTL if task=="install" else 600), bytes=0, finished=None,
-                     state="accepted", reason=None, disk=plan["disk"] if task=="install" else 0,
+                     state="accepted", reason=None, download=plan["download"], disk=plan["disk"] if task=="install" else 0,
                      memory=plan["memory"] if task!="remove" else 0)
             _put(box,db,key,row)
             index["latest"]=key

@@ -55,7 +55,7 @@
   }
   function render() {
     const root=panel(), p=state.plans.find(x=>x.pack===selection), j=state.job;
-    const running=['running','accepted'].includes(j?.state), review=j?.state==='awaiting_approval';
+    const running=['running','accepted','finishing'].includes(j?.state), review=j?.state==='awaiting_approval';
     const item=j?.pack===selection, locked=posting || running || review;
     const active=p.active, needs=p.active && p.active.revision!==p.revision;
     const btn=(id,label,disabled=false,primary=false)=>'<button type="button" data-gnm="'+id+'" class="button '+(primary?'primary':'secondary')+'" '+(disabled?'disabled':'')+'>'+label+'</button>';
@@ -69,7 +69,7 @@
     }
     const el=c=>root.querySelector('.gnm-'+c);
     el('tabs').innerHTML=Object.entries(names).map(([key,name])=>btn(key,name,false,selection===key)).join('');
-    el('info').textContent=about[selection]+(p.download?'  ·  '+p.version+'  ·  '+fmt(p.download)+' download  ·  '+fmt(p.installed)+' installed  ·  '+fmt(p.disk)+' free space needed including staging and rollback.':'')+
+    el('info').textContent=about[selection]+(p.download?'  ·  '+p.version+'  ·  '+fmt(p.download)+' download  ·  '+fmt(p.installed)+' installed  ·  '+fmt(p.free_required)+' free space needed including staging and the recovery reserve.':'')+
       (active?' Last offline check passed '+new Date(active.verified*1000).toLocaleString()+'.':'')+
       (!p.supported && selection!=='refine'?' '+text(p.reason):'');
     const samples=selection==='avatar'?['Neutral','Wave','Bend']:['Neutral','Blink','Open jaw'];
@@ -98,7 +98,7 @@
     try{
       state=await rpc({action:'status'});
       render();
-      if(['accepted','running'].includes(state.job?.state))timer=setTimeout(refresh,1250);
+      if(['accepted','running','finishing'].includes(state.job?.state))timer=setTimeout(refresh,1250);
       else if(state.job?.state==='awaiting_approval')timer=setTimeout(()=>{clear();refresh();},Math.max(500,state.job.deadline*1000-Date.now()+200));
     }catch(e){clear();panel().textContent='GNM unavailable. '+e.message;}
   }

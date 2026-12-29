@@ -36,7 +36,7 @@ def wait(limit=10):
 
 
 def fake_stage(root,plan,check,progress):
-    root.mkdir()
+    assert root.is_dir() and not list(root.iterdir())
     (root/"model").write_bytes(b"test bytes")
     progress(plan["download"])
     return packs.fingerprint(root,check)
@@ -71,6 +71,22 @@ class GNM(unittest.TestCase):
         self.assertEqual(dispatch(r)["state"],"completed")
         self.assertEqual(packs.stage.call_count,1)
         return r
+
+    def test_occupied_generation_is_never_disposable(self):
+        active=self.ready()
+        request2=request("avatar","install")
+        occupied=jobs._root(request2["id"])
+        occupied.mkdir()
+        (occupied/"original").write_bytes(b"preserve")
+        dispatch(request2)
+        self.assertEqual(wait()["state"],"failed")
+        self.assertEqual((occupied/"original").read_bytes(),b"preserve")
+        self.assertEqual(jobs.status()["plans"][0]["active"]["generation"],active["id"])
+        self.assertEqual(packs.stage.call_count,1)
+        public=jobs.capability()["gnm_install_r7"]
+        self.assertEqual(public["state"],"failed")
+        self.assertNotIn(request2["id"],json.dumps(public))
+        self.assertNotIn(active["id"],json.dumps(public))
 
     def test_same_version_and_rollback(self):
         r=self.ready()
@@ -136,7 +152,20 @@ class GNM(unittest.TestCase):
         self.assertRaises(packs.Blocked,packs._url,"https://fake.invalid/x")
         self.assertFalse(packs.descriptor("refine")["supported"])
 
+    def test_interrupted_first_catalog_creation(self):
+        r=request("avatar","install")
+        with patch.object(jobs.restore_io,"move",side_effect=OSError("simulated power failure")):
+            self.assertRaises(OSError,dispatch,r)
+        self.assertFalse(jobs._box().control.exists())
+        self.assertIsNone(jobs.status()["job"])
+        self.assertEqual(dispatch(r)["state"],"accepted")
+        self.assertEqual(wait()["state"],"completed")
+
     def test_near_full_and_recovery(self):
+        with work.reserve("recovery",memory=0,disk=0):
+            self.assertRaisesRegex(work.Deferred,"recovery_active",dispatch,request("avatar","install"))
+            self.assertFalse(jobs._box().control.exists())
+        jobs._initialize()
         with patch.object(work.shutil,"disk_usage",return_value=type("Free",(),{"free":1})()):
             dispatch(request("avatar","install"))
             self.assertEqual(wait()["reason"],"space_reserved")

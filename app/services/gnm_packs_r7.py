@@ -5,12 +5,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import stat
 import subprocess
 import tarfile
 import tempfile
 import time
+import threading
 import urllib.parse
 import urllib.request
 import zipfile
@@ -187,8 +187,8 @@ def fingerprint(root, check):
 
 def stage(root, plan, check, progress):
     require(plan["supported"],"windows_x64_required")
-    root.mkdir(mode=0o700)
     storage._safe(root, directory=True)
+    require(not any(root.iterdir()),"staging_occupied")
     done = 0
     for i,row in enumerate(plan["rows"]):
         check()
@@ -222,20 +222,27 @@ def run(root, pack, task, payload, check):
         with subprocess.Popen([str(binary),"-I","-B","-S",str(program)], cwd=tmp, env=env,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)) as process:
+            # On Windows communicate() writes stdin synchronously. A worker
+            # stalled before reading a photo must still be interruptible.
+            reply=[]
+            def exchange():
+                try:
+                    reply.append(process.communicate(request)[0])
+                except (OSError,ValueError):
+                    pass
+            thread=threading.Thread(target=exchange,daemon=True,name="gnm-local-io")
+            thread.start()
             try:
-                while True:
+                while thread.is_alive():
                     check()
                     require(time.monotonic()<deadline,"worker_timeout")
-                    try:
-                        raw,_ = process.communicate(request,timeout=0.5)
-                        break
-                    except subprocess.TimeoutExpired:
-                        request = None
-                require(process.returncode==0 and len(raw)<=MIB,"offline_sample_failed")
+                    thread.join(.25)
+                require(process.returncode==0 and reply and len(reply[0])<=MIB,"offline_sample_failed")
+                raw=reply[0]
             finally:
                 if process.poll() is None:
                     process.kill()
-                    process.communicate()
+                thread.join(5)
     result = json.loads(raw)
     require(result.get("ok") is True and result.get("pack")==pack and result.get("task")==task
             and type(result.get("result")) is dict, "offline_sample_failed")

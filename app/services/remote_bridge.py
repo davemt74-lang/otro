@@ -1867,6 +1867,8 @@ class RemoteBridgeWorker:
                 _set_state(feature_sync_error=None)
 
     def _receive_https_exchange(self, client, endpoint, headers, token, capabilities, pending_results) -> None:
+        from .gnm_jobs_r7 import capability as installed_gnm
+        capabilities = {**capabilities, **installed_gnm()}
         response = client.post(
             endpoint,
             headers=headers,

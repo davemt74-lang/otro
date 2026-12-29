@@ -103,3 +103,20 @@ jobs:
       - name: Verify the packaged inventory, restore, restart and owner access
         if: matrix.suite == 'package'
         run: python tests/packaged_restore_r7.py dist/HomeServer.exe
+
+  gnm-likeness:
+    # Explicit qualification only. Routine pushes do not pull a multi-GB pack.
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[verify-likeness]')
+    runs-on: windows-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/prepare_recovery_python.py
+      - run: python -m pip install -r requirements.txt
+      - name: Verify synthetic CPU likeness inside the pinned private worker
+        run: python -B tests/gnm_windows_r7.py --likeness
