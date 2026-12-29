@@ -343,6 +343,8 @@ def create_backup(reason: str = "manual") -> dict[str, Any]:
     try:
         retention = backup_protection.prune_backups(list_backups(), delete_backup, protect_name=filename)
         result["retention_deleted_count"] = retention["deleted_count"]
+        if retention["held"]:
+            result["retention_warning"] = "Retention paused. Verify the retained archives and available space."
     except Exception as exc:
         result["retention_deleted_count"] = 0
         result["retention_warning"] = f"Backup succeeded but retention cleanup failed: {type(exc).__name__}"

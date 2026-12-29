@@ -306,7 +306,10 @@ def check_rollback_space(validated: dict) -> None:
         raise BackupError("Restore staging and live data must share a volume.")
     backups._require_directory(settings.data_dir / "knowledge", optional=True)
     live_bytes = 0
-    for name in _stores(validated["app_data"]["included"]):
+    # The live safety copy can include apps even if the incoming set omits
+    # them. Budget the full current tree without opening a live or damaged
+    # database to read its policy before the WAL checkpoint.
+    for name in _stores(True):
         root = settings.data_dir / name
         if not present(root):
             continue

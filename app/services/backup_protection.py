@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+import tempfile
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -276,7 +278,24 @@ def validate_app_data(target_root:Path,database_path:Path,manifest:dict[str,Any]
     }
 
 
+_pruning = threading.Lock()
+
+
 def prune_backups(items:list[dict[str,Any]],delete_callback,*,protect_name:str="")->dict[str,Any]:
+    with _pruning:
+        return _prune_verified(items, delete_callback, protect_name)
+
+
+def _prune_verified(items, delete_callback, protect_name):
+    from . import backups
+
+    def fingerprint(name):
+        path = backups.backup_path(name)
+        info = backups._local_stat(path)
+        if info.st_nlink != 1:
+            raise backups.BackupError("Retention requires an independent regular archive.")
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
     rules=policy()
     groups={
         "manual":rules["retain_manual"],
@@ -284,16 +303,37 @@ def prune_backups(items:list[dict[str,Any]],delete_callback,*,protect_name:str="
         "pre-restore":rules["retain_pre_restore"],
     }
     deleted:list[str]=[]
+    held:list[str]=[]
     for reason,retain in groups.items():
         matching=[item for item in items if not item.get("invalid") and str(item.get("reason") or "")==reason]
-        matching.sort(key=lambda row:str(row.get("created_at") or ""),reverse=True)
-        for item in matching[int(retain):]:
-            name=str(item.get("name") or "")
-            if not name or name==protect_name:
-                continue
-            delete_callback(name)
-            deleted.append(name)
-    return {"deleted":deleted,"deleted_count":len(deleted)}
+        matching.sort(key=lambda row:(str(row.get("created_at") or ""), row["name"]==protect_name),reverse=True)
+        if len(matching) <= retain:
+            continue
+        # A readable inventory does not prove a restorable payload. This
+        # also applies to an unrelated group's scheduled or manual cleanup.
+        try:
+            if retain < 1:
+                raise backups.BackupError("Refusing to remove the last backup.")
+            keep = matching[:retain]
+            versions = {row["name"]:fingerprint(row["name"]) for row in matching}
+            if len(versions) != len(matching):
+                raise backups.BackupError("Duplicate retention entry.")
+            for row in keep:
+                with tempfile.TemporaryDirectory(prefix="retention-", dir=settings.data_dir) as scratch:
+                    verified = backups._extract_and_validate_archive(backups.backup_path(row["name"]), Path(scratch))
+                    if verified["manifest"].get("reason", "manual") != reason:
+                        raise backups.BackupError("Backup category changed.")
+            for row in matching[retain:]:
+                name = row["name"]
+                if name == protect_name:
+                    continue
+                if any(fingerprint(item["name"]) != versions[item["name"]] for item in [*keep, row]):
+                    raise backups.BackupError("Archive changed during retention.")
+                delete_callback(name)
+                deleted.append(name)
+        except (OSError, backups.BackupError, BackupProtectionError):
+            held.append(reason)
+    return {"deleted":deleted,"deleted_count":len(deleted),"held":held}
 
 
 def health(backups:list[dict[str,Any]],last_restore:dict[str,Any]|None,pending_restore:dict[str,Any]|None)->dict[str,Any]:

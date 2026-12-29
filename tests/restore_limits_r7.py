@@ -245,6 +245,52 @@ class Limits(unittest.TestCase):
         self.assertIn("rollback", str(error))
         self.assertTrue(backups.pending_restore_info()["valid"])
 
+    def test_retention_does_not_count_corrupt_or_replaced_archives(self):
+        # The damaged payload still has a valid ZIP CRC and correct sizes.
+        with tempfile.TemporaryDirectory(dir=settings.data_dir) as root:
+            location = Path(root)
+            old, new = [location / f"HomeServer-Backup-{part}.zip" for part in ("old", "new")]
+            old.write_bytes(original)
+            broken = dict(contents)
+            broken[seed.DOC] = bytes(len(broken[seed.DOC]))
+            with zipfile.ZipFile(new, "w") as bundle:
+                for key, payload in broken.items():
+                    bundle.writestr(key, payload)
+            rules = dict(retain_manual=1, retain_automatic=1, retain_pre_restore=1)
+            # Redirect backup lookup only. All destructive callbacks are
+            # restricted to this test directory.
+            with patch.object(backup_protection, "policy", return_value=rules), \
+                    patch.object(backups, "backup_path", side_effect=lambda n: location/n):
+                def prune():
+                    inventory = [backups._backup_summary(path) for path in (new, old)]
+                    return backup_protection.prune_backups(inventory, backups.delete_backup)
+                self.assertEqual(prune()["held"], ["manual"])
+                self.assertEqual(old.read_bytes(), original)
+                new.write_bytes(original)
+                extract = backups._extract_and_validate_archive
+                def swap(*args):
+                    report = extract(*args)
+                    new.write_bytes(b"replaced")
+                    return report
+                with patch.object(backups, "_extract_and_validate_archive", side_effect=swap):
+                    self.assertEqual(prune()["held"], ["manual"])
+                self.assertEqual(old.read_bytes(), original)
+                new.write_bytes(original)
+                self.assertEqual(prune()["deleted"], [old.name])
+                self.assertEqual(new.read_bytes(), original)
+
+    def test_live_app_rollback_reserve_even_without_incoming_apps(self):
+        from app.services import restore_runtime
+        # Isolate the budget from archive validation. An earlier version
+        # of the backup did not cover the current app-data tree.
+        path = settings.data_dir / "app-data" / "synthetic" / "extra"
+        path.write_bytes(bytes(8*MIB))
+        self.addCleanup(path.unlink)
+        data = {"app_data":{"included":False}, "manifest":{"files":[]}}
+        with patch.object(shutil, "disk_usage", return_value=SimpleNamespace(free=36*MIB)), \
+                self.assertRaisesRegex(backups.BackupError, "rollback"):
+            restore_runtime.check_rollback_space(data)
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="hs-r7-archive-") as root:

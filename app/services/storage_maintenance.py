@@ -250,7 +250,7 @@ def maintenance_plan()->dict[str,Any]:
             "key":"backups.review",
             "level":"info",
             "title":"Review retained backups",
-            "body":f"{len(valid_backups)} valid backup archives are using HomeServer storage.",
+            "body":f"{len(valid_backups)} backup archives have readable inventories. Verify their contents before restoring.",
             "action":"review-backups",
             "destructive":False,
         })
@@ -277,6 +277,7 @@ def prune_backups()->dict[str,Any]:
         "action":"backup-retention-prune",
         "deleted_count":result["deleted_count"],
         "deleted":result["deleted"],
+        "retention_held":result["held"],
         "delegated_to_backup_retention":True,
     }
 
