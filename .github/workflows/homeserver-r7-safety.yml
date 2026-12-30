@@ -1,7 +1,7 @@
 name: HomeServer R7 startup and restore
 on:
   push:
-    branches: [codex/homeserver-r7-phase1]
+    branches: [codex/homeserver-r7-phase1, codex/vp3-player-phases-9-10]
   pull_request:
     paths:
       - 'app/services/restore*.py'
