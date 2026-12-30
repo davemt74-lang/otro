@@ -12,34 +12,46 @@ from .owned_controls_r7 import Controls
 
 class Speaker:
     """Blocking PortAudio writes. Only a completed write advances the playhead."""
-    def __init__(self, rate, channels):
+    @staticmethod
+    def selected_route(backend=None):
         from .device_audio import _sounddevice, config
+        if backend is None:
+            backend = _sounddevice()
+        item = backend.query_devices(config().output_device, kind="output")
+        index = item.get("index")
+        # An unresolved default or negative selector could follow a different
+        # device between discovery and the first write. Never open a fallback.
+        require(type(index) is int and index >= 0, "output_changed")
+        return index, item.get("name"), item.get("hostapi")
+
+    def __init__(self, rate, channels, *, expected_route=None):
+        from .device_audio import _sounddevice
         self.backend = _sounddevice()
-        self.device = config().output_device
-        self.route = self._route()
-        # Pass the resolved output explicitly. A default-device change
-        # between discovery and open must not redirect private playback.
-        selected = self.route[0] if self.route[0] is not None else self.device
+        self.route = self.selected_route(self.backend)
+        require(expected_route is None or self.route == expected_route, "output_changed")
         self.stream = self.backend.RawOutputStream(samplerate=rate, channels=channels,
-                                                    dtype="int16", device=selected, blocksize=0)
+                                                    dtype="int16", device=self.route[0], blocksize=0)
         try:
-            require(self._route() == self.route, "output_changed")
+            self._check_route()
             self.stream.start()
         except Exception:
             self.stream.close()
             raise
-        self.next_check = time.monotonic()+0.5
 
-    def _route(self):
-        from .device_audio import config
-        item = self.backend.query_devices(config().output_device, kind="output")
-        return item.get("index"), item.get("name"), item.get("hostapi")
+    def _check_route(self):
+        require(self.selected_route(self.backend) == self.route
+                and self.stream.device == self.route[0], "output_changed")
 
     def write(self, pcm):
-        if time.monotonic() >= self.next_check:
-            require(self._route() == self.route, "output_changed")
-            self.next_check = time.monotonic()+0.5
+        # Recheck each authenticated frame, including the first after start.
+        self._check_route()
         return self.stream.write(pcm)
+
+    def abort(self):
+        try:
+            self.stream.abort()  # Discard queued audio on loss of the selected route.
+        finally:
+            self.stream.close()
 
     def close(self):
         try:
@@ -200,7 +212,10 @@ class Player:
         sink, self.sink = self.sink, None
         if sink:
             try:
-                sink.close()
+                if self.reason == "output_uncertain" and hasattr(sink, "abort"):
+                    sink.abort()
+                else:
+                    sink.close()
             except Exception:
                 self.playing = False
                 self.reason = "output_uncertain"
@@ -296,6 +311,16 @@ class Player:
                 a = self.album.audio(self.index)
                 require(a.name not in self.album.damaged, "damaged_track")
                 require(self.sample < a.samples and self.reason != "output_uncertain", "choose_position")
+                # Capture the owner's output choice before asynchronous decoding.
+                # A paused or remotely resumed session must keep its old route.
+                if self.output is Speaker:
+                    try:
+                        selected = Speaker.selected_route()
+                        require(self.output_route is None or selected == self.output_route, "output_changed")
+                        self.output_route = selected
+                    except Exception:
+                        self._stop_uncertain()
+                        return self.status()
                 self.playing, self.reason = True, None
                 if not self.thread or not self.thread.is_alive():
                     self.thread = threading.Thread(target=self._run, name="owned-music", daemon=True)
@@ -351,7 +376,8 @@ class Player:
             import numpy as np
             data = (np.frombuffer(data, dtype="<i2")//5).astype("<i2").tobytes()
         if not self.sink:
-            self.sink = self.output(*a.detail[:2])
+            options = {"expected_route": self.output_route} if self.output is Speaker else {}
+            self.sink = self.output(*a.detail[:2], **options)
             route = getattr(self.sink, "route", None)
             if self.output_route is not None:
                 require(route == self.output_route, "output_changed")

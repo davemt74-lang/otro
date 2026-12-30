@@ -866,6 +866,129 @@ class OutputTest(unittest.TestCase):
                                                                                   epoch=result.json()["epoch"], value=None)).json()["state"], "empty")
 
 
+class PrivateRouteTest(unittest.TestCase):
+    """In-memory PortAudio boundary. Never inspect or open real devices."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from app.services import device_audio
+        from app.services.owned_music_r7 import Player
+        self.devices = {i: dict(index=i, name=name, hostapi=1)
+                        for i, name in ((31, "Earpiece"), (32, "Room"))}
+        self.default = 31
+        self.config = SimpleNamespace(output_device=None)
+        self.opened, self.writes, self.aborted = [], [], []
+        self.player = Player()
+        self.token = self.player.install(issue(seconds=1).open(), "")["ticket"]
+        for name, value in (("_sounddevice", self), ("config", self.config)):
+            replacement = patch.object(device_audio, name, return_value=value)
+            replacement.start()
+            self.addCleanup(replacement.stop)
+        self.addCleanup(self.player.close)
+
+    def query_devices(self, selector, kind):
+        self.assertEqual(kind, "output")
+        return self.devices[self.default if selector is None else selector]
+
+    def RawOutputStream(self, *, device, **options):
+        from types import SimpleNamespace
+        self.opened.append(device)
+        stream = SimpleNamespace(device=device, start=lambda: None, stop=lambda: None, close=lambda: None,
+                                 abort=lambda: self.aborted.append(device))
+        stream.write = lambda data: self.writes.append(stream.device)
+        return stream
+
+    def test_first_output_pinned_before_waiting_for_decoder(self):
+        from threading import Event
+        entered, resume = Event(), Event()
+        album = self.player.album
+        source = album.pcm
+
+        def delayed(*args):
+            entered.set()
+            resume.wait(5)
+            yield from source(*args)
+
+        with patch.object(album, "pcm", delayed):
+            try:
+                self.player.act(self.token, "play")
+                worker = self.player.thread
+                self.assertTrue(entered.wait(3))
+                self.default = 32
+            finally:
+                resume.set()
+            worker.join(4)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.player.reason, "output_uncertain")
+        self.assertRaisesRegex(ValueError, "choose_position", self.player.act, self.token, "play")
+        self.player.act(self.token, "seek", 0)
+        self.player.playing = True
+        self.assertTrue(self.player.pump())
+        self.assertEqual(self.writes, [32])
+
+    def test_active_change_or_disconnect_withdraws_control_before_next_frame(self):
+        for mode in ("default", "disconnect", "ambiguous", "replaced", "fallback"):
+            with self.subTest(mode=mode):
+                self.devices[31] = dict(index=31, name="Earpiece", hostapi=1)
+                self.default = 31
+                self.player.act(self.token, "seek", 0)
+                self.player.playing = True
+                self.assertTrue(self.player.pump())
+                sample = self.player.sample
+                before = len(self.writes)
+                session = self.player.controls.approve(self.player)
+                if mode == "default":
+                    self.default = 32
+                elif mode == "disconnect":
+                    del self.devices[31]
+                elif mode == "ambiguous":
+                    self.devices[31]["index"] = None
+                elif mode == "replaced":
+                    self.devices[31]["name"] = "Other"
+                else:
+                    self.player.sink.stream.device = 32
+                self.assertFalse(self.player.pump())
+                self.assertEqual(self.player.sample, sample)
+                self.assertEqual(len(self.writes), before)
+                self.assertEqual(self.aborted[-1], 31)
+                self.assertIsNone(self.player.controls.active())
+                for action in ("play", "seek", "select"):
+                    data = dict(v=1, session=session, seq=1, action=action)
+                    self.assertRaisesRegex(ValueError, "stale", self.player.controls.dispatch,
+                                           self.player, data)
+                self.assertRaisesRegex(ValueError, "choose_position", self.player.act, self.token, "play")
+                self.assertEqual(self.player.reason, "output_uncertain")
+
+    def test_unknown_route_refused_and_explicit_output_preserved(self):
+        self.devices[31]["index"] = -1
+        self.assertEqual(self.player.act(self.token, "play")["reason"], "output_uncertain")
+        self.assertFalse(self.opened)
+        self.assertFalse(self.writes)
+        self.devices[31]["index"] = 31
+        self.config.output_device = 31
+        self.player.act(self.token, "seek", 0)
+        self.player.playing = True
+        self.assertTrue(self.player.pump())
+        self.default = 32
+        self.assertTrue(self.player.pump())
+        self.assertEqual(self.writes, [31, 31])
+
+    def test_remote_resume_cannot_move_paused_output(self):
+        self.player.playing = True
+        self.assertTrue(self.player.pump())
+        controls = self.player.controls
+        session = controls.approve(self.player)
+        controls.dispatch(self.player, dict(v=1, session=session, seq=1, action="pause"))
+        self.default = 32
+        controls.dispatch(self.player, dict(v=1, session=session, seq=2, action="play"))
+        self.assertIsNone(controls.active())
+        self.assertEqual(self.player.reason, "output_uncertain")
+        self.assertEqual(self.opened, [31])
+        self.assertEqual(self.writes, [31])
+
+
 class TransportTest(unittest.TestCase):
     def setUp(self):
         from app.services.owned_music_r7 import Player
