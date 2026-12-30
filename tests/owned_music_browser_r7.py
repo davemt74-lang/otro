@@ -62,11 +62,11 @@ def main(panel=None):
                 outside, errors = [], []
                 page.on("pageerror", lambda error: errors.append(error))
                 page.on("request", lambda r: outside.append(r.url) if not r.url.startswith(origin) else None)
-                with patch.object(api, "PINNED_ROOT", None):
+                with patch.object(api, "QA_AUTHORITIES", ()):
                     page.goto(origin+"/assets/owned-music-r7.html")
                     page.wait_for_selector("#open:visible")
                     assert page.locator("#unlock").is_disabled()
-                with patch.object(api, "PINNED_ROOT", copy.root), patch.object(api, "TRUST_SNAPSHOT", copy.snapshot):
+                with patch.object(api, "QA_AUTHORITIES", ((copy.root, copy.snapshot),)):
                     page.reload()
                     page.wait_for_selector("#open:visible")
                     (root/"clip.vp3").write_bytes(copy.media)

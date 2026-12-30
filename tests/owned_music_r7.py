@@ -323,6 +323,44 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(digest(f.media), sold)
             self.assertEqual(next(damaged.pcm(0)), next(album.pcm(0)))
 
+    def test_signed_findings_need_supported_scope_and_method(self):
+        for index, value in ((15, "2.0"), (14, "Human performance verified"), (12, "voice"),
+                             (11, "captured"), (11, "matched")):
+            f = issue(seconds=1, states=("confirmed",), change_fact=lambda fact: fact.__setitem__(index, value))
+            album = f.open()
+            self.assertFalse(album.evidence)
+            self.assertTrue(album.evidence_gap)
+            self.assertTrue(next(album.pcm(0)))
+
+    def test_private_history_framing_and_retention(self):
+        from app.services.owned_history_r7 import layout, open_verified
+        self.assertEqual(layout(None), [0]*4)
+        self.assertEqual(layout("0,4096,0,0,99"), [0, 4096, 0, 0, 99])
+        for invalid in ("0,0", "0,0,0,0,0", "1,2,3,4,+5", "0,0,0,4097", "0,1048577,0,0",
+                        "0,0,0,0"+",57"*65, "0,0,0,0"+",1048576"*17):
+            with self.assertRaisesRegex(ValueError, "record_limit"):
+                layout(invalid)
+        test = issue(seconds=1, states=("corrected",))
+        with tempfile.TemporaryDirectory() as profile:
+            def reopen(*packets, owner=True):
+                return open_verified(Path(profile), [(test.root, test.snapshot)], io.BytesIO(test.media),
+                                     test.backup, test.password, digest(test.media),
+                                     [b"", b"", b"", b"", *packets], lambda: owner)
+            with self.assertRaises(ValueError):
+                reopen(test.corrections, owner=False)
+            first = reopen()
+            self.assertEqual(first.evidence[first.tracks[0][0]][0]["credit"], "Original")
+            corrected = reopen(test.corrections)
+            self.assertEqual(corrected.evidence[corrected.tracks[1][0]][0]["credit"], "Correction")
+            with self.assertRaisesRegex(ValueError, "invalid_updates"):
+                reopen(test.corrections[:-1])
+            self.assertEqual(reopen().evidence, corrected.evidence)
+            from app.owned_music_api_r7 import _tab
+            corrected.tabs = [["credits", "Credits", None, corrected.tracks[1][8][0][3]]]
+            self.assertIn("Correction", _tab(corrected, 0, 0, 0)["text"])
+            self.assertNotIn("Private test notes", _tab(corrected, 0, 0, 0)["text"])
+            self.assertIn("Private test notes", _tab(corrected, 1, 1, 0)["text"])
+
     def test_recovered_files_decode_with_independent_pins(self):
         from app.services import music_recovery_r7 as recovery
         from app.services import vp3_reader_r7 as reader
@@ -794,10 +832,13 @@ class OutputTest(unittest.TestCase):
                 c.cookies.set("homeserver_owner", "owner")
                 self.assertEqual(c.post(url+"/open", content=payload,
                     headers=headers | {"Origin": "https://third.invalid"}).status_code, 403)
-                with patch.object(api, "PINNED_ROOT", None):
+                with patch.object(api, "QA_AUTHORITIES", ()):
                     self.assertEqual(c.post(url+"/open", content=payload, headers=headers).json()["error"],
                                      "trust_required")
-                with patch.object(api, "PINNED_ROOT", f.root), patch.object(api, "TRUST_SNAPSHOT", f.snapshot):
+                from dataclasses import replace
+                with tempfile.TemporaryDirectory() as private, \
+                        patch.object(api, "settings", replace(api.settings, data_dir=Path(private))), \
+                        patch.object(api, "QA_AUTHORITIES", ((f.root, f.snapshot),)):
                     result = c.post(url+"/open", content=payload, headers=headers)
                     self.assertEqual(result.status_code, 200, result.text)
                     self.assertIn("no-store", result.headers["cache-control"])

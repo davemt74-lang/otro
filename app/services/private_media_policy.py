@@ -7,7 +7,10 @@ import re
 import stat
 
 _RESERVED = re.compile(
-    r"(?:^|[/\\])(?:private-r7|gnm-owner-r7|gnm-packs-r7|worker-r7|vp3-vault|vp3-staging|vp3-owner|vp3-recovery|(?:unit|dispatch)\.private|(?:unlock-secret|owner-receipt|vp3-receipt)\.txt)[. ]*(?:[/\\]|$)|\.vp3[butmpl]?(?:[. :/\\?#]|$)", re.I
+    r"(?:^|[/\\])(?:private-r7|music-history-r7|gnm-owner-r7|gnm-packs-r7|worker-r7|"
+    r"vp3-vault|vp3-staging|vp3-owner|vp3-recovery|(?:unit|dispatch)\.private|"
+    r"(?:unlock-secret|recovery-secret|test-secret|owner-receipt|vp3-receipt|owner-[a-f0-9]{32}-v[0-9]+)"
+    r"(?: ?\([0-9]+\)| [0-9]+)?\.txt)(?:[. :/\\?#]|$)|\.vp3[bcutmplr]?(?:[. :/\\?#]|$)", re.I
 )
 
 
@@ -17,8 +20,9 @@ def private_media_path(path: object) -> bool:
 
 def private_media_bytes(data: bytes) -> bool:
     # Reserve the family even for truncated, unsupported and renamed copies.
-    return (data[:4] in (b"VP3M", b"VP3B", b"VP3P", b"VP3L", b"VP3U", b"VP3T")
-            or data.startswith(b"\x84\x65trust"))  # canonical signed trust tuple
+    return (data[:4] in (b"VP3M", b"VP3B", b"VP3P", b"VP3L", b"VP3U", b"VP3T", b"VP3R", b"VP3C")
+            or re.match(rb"(?:\xef\xbb\xbf)?[ \r\n\t]*VP3R/", data[:64]) is not None
+            or data.startswith((b"\x84\x65trust", b"\x84\x6erecovery-proof", b"\x84\x71recovery-incident")))
 
 
 # A file sample must include the complete 43-character owner secret if present.
@@ -31,8 +35,14 @@ _PRIVATE_FIELDS = frozenset("""
     listenerid listenerbackup listenersecret listenergrant listenerprivatekey devicegrant
     ownersecret ownerbackup ownergrant unlocksecret recoverysecret recoverykey purchaseproof
     ownerreceipt purchasereceipt privatereceipt privategrant licensekey licensematerial wrappedkey trustsnapshot
-    vp3receipt vp3grant vp3backup vp3license vp3listener vp3unit vp3secret vp3owner vp3recovery
+    vp3retry ownerretry vp3receipt vp3grant vp3backup vp3license vp3listener vp3unit vp3secret vp3owner vp3recovery
 """.split())
+
+
+def private_media_type(value: object) -> bool:
+    return str(value).partition(";")[0].strip(" .").lower() in (
+        "vp3", "vp3b", "vp3c", "vp3u", "vp3t", "vp3m", "vp3p", "vp3l", "vp3r",
+        "vp3_receipt", "vp3_retry", "owned_music", "application/vnd.vp3.receipt", "application/vnd.vp3.retry")
 
 
 def private_record(value, field="", level=0) -> bool:
@@ -47,10 +57,11 @@ def private_record(value, field="", level=0) -> bool:
         return any(private_record(item, "", level + 1) for item in value)
     if not isinstance(value, str):
         return False
-    if field in ("kind", "file_type", "content_type") and value.strip(" .").lower() in (
-            "vp3", "vp3b", "vp3u", "vp3t", "vp3m", "vp3p", "vp3l", "vp3_receipt", "owned_music"):
+    key = field.lower().replace("_", "").replace("-", "")
+    if (key in ("filetype", "kind", "contenttype", "mime", "mimetype", "mediatype")
+            or (key == "type" and "/" in value)) and private_media_type(value):
         return True
-    if private_media_bytes(value[:8].encode("utf-8", "replace")):
+    if private_media_bytes(value[:64].encode("utf-8", "replace")):
         return True
     if field.lower().endswith(("path", "name", "title", "uri", "url", "file", "attachment", "source_id")) and private_media_path(value):
         return True

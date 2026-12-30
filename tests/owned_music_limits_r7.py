@@ -96,8 +96,7 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(player.close)
         original = digest(sample.media)
         owner = SimpleNamespace(owner_session_matches=lambda val: val == "test")
-        with patch.dict(sys.modules, {"app.security": owner}), patch.object(api, "PINNED_ROOT", sample.root), \
-                patch.object(api, "TRUST_SNAPSHOT", sample.snapshot):
+        with patch.dict(sys.modules, {"app.security": owner}), patch.object(api, "QA_AUTHORITIES", ((sample.root, sample.snapshot),)):
             request = Upload(sample, api.settings.port, size-1)
             self.assertEqual((await api.open_copy(request)).status_code, 409)
             self.assertEqual(request.sent, size-1)

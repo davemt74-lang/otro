@@ -7,6 +7,12 @@
   const url = '/api/v1/control/owned-music-r7';
   const reasons = {
     trust_required: 'This build needs the approved publisher and purchase keys. Keep the original file and listener backup.',
+    history_required: 'Keep the album. Supply the signed incident statement and independent proof for this exact copy from before the incident.',
+    trust_rollback: 'This PC already has a newer signed record. Keep the newer one.',
+    trust_conflict: 'These public records disagree. Keep both and check the publisher records.',
+    trust_history: 'The signed records do not form a continuous history. Keep the previous files.',
+    invalid_updates: 'The recording corrections could not be verified. Keep your earlier files. Try again without the selected corrections.',
+    record_limit: 'Choose at most 64 corrections, up to 1 MiB each and 16 MiB total. Signed records can be up to 1 MiB each and proof files up to 4 KiB.',
     denied: 'Open Music from the local HomeServer owner session.',
     loading: 'Another copy is being checked.',
     start_locally: 'Start playback here first.',
@@ -31,8 +37,9 @@
     const res = await fetch(url + (open ? '/open' : transport ? '/transport' : ''), {
       method:'POST', credentials:'same-origin', cache:'no-store', redirect:'error',
       keepalive:!open && body.action === 'disconnect',
-      headers:{'X-VP3-Local':'owned-music-r7','Content-Type':open ? 'application/octet-stream' : 'application/json'},
-      body:open || transport ? body : JSON.stringify(body)
+      headers:{'X-VP3-Local':'owned-music-r7','Content-Type':open ? 'application/octet-stream' : 'application/json',
+               ...(open ? {'X-VP3-Records':body.lengths} : {})},
+      body:open ? body.blob : transport ? body : JSON.stringify(body)
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'denied');
@@ -114,7 +121,8 @@
   function clearPanel() {
     tabVersion++;
     cues = [];
-    for (const id of ['content','release','artist','tabs','details','tracks']) el(id).replaceChildren();
+    for (const id of ['content','release','artist','tabs','details','tracks','evidence']) el(id).replaceChildren();
+    el('recording').open = false;
     el('active').hidden = true;
   }
   async function show(index, slide = 0) {
@@ -132,7 +140,7 @@
         panel.append(img, row.caption || '');
         if (row.count > 1) panel.append(button('Next picture', () => show(index, (slide+1)%row.count)));
       } else if (row.video_description) {
-        panel.textContent = ['Use Reader 8 for video.', row.video_description, ...row.transcript].join('\n');
+        panel.textContent = ['Use a compatible standalone reader for video.', row.video_description, ...row.transcript].join('\n');
       } else if (row.cues) {
         cues = row.cues;
         updateTime();
@@ -155,7 +163,7 @@
       state = next;
       el('open').hidden = false;
       el('unlock').disabled = !next.configured;
-      note(next.configured ? 'Use once · Files remain on this computer.' : reasons.trust_required);
+      note(next.configured ? 'Private QA reader · Only approved test editions open here.' : reasons.trust_required);
       return;
     }
     if (state?.ticket && state.ticket !== next.ticket) {
@@ -169,15 +177,27 @@
       el('release').textContent = data.title;
       el('details').textContent = [data.edition, data.released, data.language, data.explicit && 'Explicit',
         'Edition approved ' + new Date(1000*data.approved).toLocaleDateString(),
-        data.gap && 'Recording evidence incomplete.', next.incomplete ? reasons.incomplete : 'Checked locally.'
+        data.generation && 'Signed record ' + data.generation,
+        data.recovery === 'witness' && 'Verified with independent pre-incident proof',
+        data.gap && 'Some recording statements are hidden.', next.incomplete ? reasons.incomplete : 'Checked locally.'
       ].filter(Boolean).join(' · ');
+      el('recording').hidden = !data.gap && !data.history.length;
+      for (const entry of data.history) {
+        const row = document.createElement('p');
+        const label = {original:'Original', confirmed:'Confirmed', disputed:'Disputed',
+          withdrawn:'Withdrawn', pending:'Earlier changes missing', fork:'Conflicting changes',
+          corrected:'Corrected'}[entry.state];
+        row.textContent = [entry.role, label, entry.serial && 'Change ' + entry.serial].filter(Boolean).join(' · ');
+        el('evidence').append(row);
+      }
+      if (data.gap && !data.history.length) el('evidence').textContent = 'No verified history is available for this track.';
       for (const fact of data.evidence) {
         const intervals = fact.scope?.map(([a,b]) => a + '–' + b).join(', ') || 'Timing unknown';
         const row = document.createElement('p');
         row.textContent = [fact.result, fact.role, fact.credit, fact.part ? 'One part' : 'Recording',
           'Sample ranges ' + intervals, 'Issuer ' + fact.issuer, new Date(1000*fact.as_of).toLocaleDateString(),
           fact.method, fact.policy, ...fact.limits].filter(Boolean).join(' · ');
-        el('details').append(row);
+        el('evidence').append(row);
       }
       const options = data.tracks.map((t, i) => {
         const opt = new Option((i+1) + '. ' + t.title, String(i));
@@ -253,12 +273,22 @@
     event.preventDefault();
     const media = el('media').files[0], backup = el('backup').files[0];
     const secret = el('secret').value;
+    const history = ['original','latest','incident','proof'].map(id => el(id).files[0] || null);
+    const corrections = [...el('corrections').files];
     event.target.reset();
     if (!media.size || media.size > 268435456) return note(reasons.invalid_root);
     if (backup.size > 512 || !backup.size || !/^[A-Za-z0-9_-]{43}$/.test(secret))
       return note(reasons.locked);
+    if (history.some((file, i) => file && (!file.size || file.size > (i < 2 ? 1048576 : 4096))) ||
+        corrections.length > 64 || corrections.some(file => file.size <= 56 || file.size > 1048576) ||
+        corrections.reduce((total,file) => total + file.size, 0) > 16777216)
+      return note(reasons.record_limit);
+    const files = [...history, ...corrections];
+    const lengths = files.map(f => f ? f.size : 0).join(',');
     note('Checking the license and protected audio…');
-    run(new Blob([new Uint8Array([backup.size >> 8, backup.size & 255]), secret, backup, media]), true);
+    const blob = new Blob([new Uint8Array([backup.size >> 8, backup.size & 255]), secret, backup,
+      ...files.filter(Boolean), media]);
+    run({blob, lengths}, true);
   };
   el('tracks').onchange = () => command('select', Number(el('tracks').value));
   el('play').onclick = () => command(el('play').textContent === 'Play' ? 'play' : 'pause');

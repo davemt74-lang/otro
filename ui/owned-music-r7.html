@@ -16,11 +16,21 @@
   <section id="open" hidden>
     <h2>Open .vp3</h2>
     <p>Choose a personal VP3 or Stoneward purchase and the matching listener backup. Playback uses this PC’s selected output. Keep your original files and store the unlock secret separately.</p>
-    <p>Up to 256 MiB. VP3M 1.0 and 1.1 audio. Open video in the standalone Reader 8.</p>
+    <p>Up to 256 MiB. VP3M 1.0 and 1.1 audio. Use a compatible standalone reader for video.</p>
     <form autocomplete="off">
       <label>Personal copy<input id="media" type="file" accept=".vp3" required></label>
       <label>Listener backup<input id="backup" type="file" accept=".vp3b" required></label>
       <label>Unlock secret<input id="secret" type="password" minlength="43" maxlength="43" autocomplete="new-password" required></label>
+      <details id="records">
+        <summary>Recording updates and recovery proof</summary>
+        <p>Optional for most copies. Keep these files with your backup. This PC remembers signed updates, incident proof and encrypted correction files after you close the player.</p>
+        <label>Recording corrections<input id="corrections" type="file" accept=".vp3u" multiple></label>
+        <label>Original signed record<input id="original" type="file" accept=".vp3t"></label>
+        <label>Latest signed record<input id="latest" type="file" accept=".vp3t"></label>
+        <p>A verified newer record applies to this publisher even if opening fails. An affected copy may also need both files below. An offline player cannot discover later incidents.</p>
+        <label>Incident statement<input id="incident" type="file"></label>
+        <label>Independent proof for this copy<input id="proof" type="file"></label>
+      </details>
       <button id="unlock" disabled>Open for this session</button>
     </form>
   </section>
@@ -28,6 +38,11 @@
     <div class="artist" id="artist"></div>
     <h2 id="release"></h2>
     <p id="details"></p>
+    <details id="recording" hidden>
+      <summary>Recording history</summary>
+      <p>These signed records describe the evidence available on this PC. They cannot prove a human performance. Later changes may exist.</p>
+      <div id="evidence"></div>
+    </details>
     <label>Track<select id="tracks"></select></label>
     <nav id="tabs" aria-label="Album information"></nav>
     <article aria-live="off" id="content"></article>

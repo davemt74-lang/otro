@@ -1,7 +1,7 @@
 name: HomeServer R7 startup and restore
 on:
   push:
-    branches: [codex/homeserver-r7-phase1, codex/vp3-player-phases-9-10]
+    branches: [codex/homeserver-r7-phase1, codex/vp3-player-phases-9-10, codex/vp3-integration-stages-1-2]
   pull_request:
     paths:
       - 'app/services/restore*.py'
@@ -32,6 +32,8 @@ on:
       - 'app/services/*executor_r7.py'
       - 'app/services/vp3_*_r7.py'
       - 'app/services/owned_music_r7.py'
+      - 'app/services/owned_history_r7.py'
+      - 'tools/owned_music_release_r7.py'
       - 'app/owned_music_api_r7.py'
       - 'ui/gnm-r7.js'
       - 'ui/owned-music-r7.*'
@@ -83,7 +85,10 @@ jobs:
         run: python scripts/check_r7_recovery.py
       - name: Check archive limits, independent recovery evidence, reader and continuity
         if: matrix.suite == 'qualification'
-        run: python scripts/check_r7_qualification.py
+        run: |
+          python tests/private_recovery_files_r7.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check_r7_qualification.py
       - name: Check private display and owner controls with synthetic records
         if: matrix.suite == 'browser'
         # The private-store fixture redirects the Windows user profile.

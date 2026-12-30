@@ -2,15 +2,64 @@
 
 The local **Music** link opens a dedicated player in its own tab. The signed-in HomeServer owner selects a personal VP3 or Stoneward purchase, the matching listener backup and its separate 43-character unlock secret. The listener identity comes from the authenticated backup. A file with a valid factory seal still needs its first claim. The player cannot issue a claim, enroll a connected player or change pairing.
 
-## Release prerequisites
+## Private integration builds
 
-This development branch has no production signing material. Its Open button is disabled until an independently authorized release supplies both the 32-byte public root and the corresponding signed, historical Format 1.0 trust snapshot. The installed reader must pin these as `PINNED_ROOT` and `TRUST_SNAPSHOT` at build time in `app/owned_music_api_r7.py`. The owner interface accepts neither. Never ship the temporary fixture identity. No private signing key belongs in the reader.
+A normal checkout has no publisher authority and refuses to open an album.
+To rehearse, use a clean staging copy outside the checkout. In the reviewed
+source tree run the following command before building the staged application.
 
-For the first approved build, check the root fingerprint through an independent channel and validate the exact signed `.vp3t` bytes with `Trust(pinned_root, snapshot)`. For subsequent releases, run `Trust.release_upgrade(pinned_root, retained_snapshot, candidate)` against the highest previously accepted, independently protected snapshot. It verifies both signatures, generation, continuity of authority and retention of compromised keys. On failure keep the previous release and trust set. A root change needs its own independently approved installation.
+```sh
+python tools/owned_music_release_r7.py STAGE --authority VP3_PUBLIC VP3_ROOT_SHA256 --authority STONEWARD_PUBLIC STONEWARD_ROOT_SHA256
+```
 
-The release process must retain the accepted snapshot, generation and fingerprint outside the reader and block installer downgrades. The comparison helper does not persist state or provide installer downgrade protection. This branch has no live trust update route.
+Each approved authority directory supplies a 32-byte public `root` and a
+signed `snapshot.vp3t`. Check each SHA-256 digest through an independent
+channel. If both storefronts share one issuer, pin it once. The tool checks
+signatures, required roles, uniqueness and the target API. It creates only
+`STAGE/app/owned_music_pins_r7.py`. The generated module contains public
+records for this QA build. No customer, signing key or sales configuration
+belongs in this stage. Never promote a fixture authority to production.
 
-Before shipping, validate a second reader against the same files, verify the Windows installer and native device output, and review the codecs and distribution notices. Unknown or compromised core authority stops opening. This build cannot resolve a compromised signer from independent pre-incident proof.
+The reader accepts no runtime root. On open it verifies the installed floor
+and the newest local statement for the distributor. It rejects rollbacks,
+conflicting generations and dropped or reassigned keys. An explicit valid
+public update persists even when the selected copy still needs incident
+proof. The newest trust state governs recording claims in every case.
+A revoked core signer requires a root-signed incident statement referring
+to the newest record and independent proof covering the full personal file,
+including the grant, under its previous signed snapshot before the cutoff.
+A new owner still needs their listener backup and secret. An older file
+date, signed album timestamp or new envelope cannot replace this proof.
+
+The local owner form accepts the original and newest signed records, incident
+statement, independent receipt, and up to 64 sealed `.vp3u` correction files.
+Each correction file is limited to 1 MiB and the set to 16 MiB. An optional
+`X-VP3-Records` header gives the comma-separated byte lengths in that order,
+using zero for absent fields among the first four. The binary request places
+those bytes immediately after the backup and before the album. Existing
+clients may omit the header. Record URLs and paths are never accepted.
+
+The local SQLite history in `security/music-history-r7` stores signed trust
+and, per exact encrypted copy, protected corrections and incident evidence.
+Windows protects these entries with user-scoped DPAPI. Other platforms
+use local file permissions. The reader checks signatures again after restart.
+It stores no unlock secret, listener key, plaintext credit or playable album.
+Keep backups and the newest signed records separately. A fresh profile
+cannot discover changes by itself. Restoring or deleting the entire private
+profile can also roll back local knowledge. Installer downgrade controls,
+production trust approval and physical Windows acceptance remain release
+requirements. This build neither issues ownership nor enables sales.
+
+### Cross-store rehearsal
+
+From the VP3 checkout, create an empty temporary directory `QA` and run
+`node tests/vp3m-updates.mjs STONEWARD --export-owner-qa QA`. Then run
+`python tests/owned_music_history_r7.py QA --browser` from this checkout,
+using absolute paths. Use only synthetic test inputs. The harness stages
+the test roots, starts real owner HTTP routes, checks both signed histories,
+restarts with fresh processes, and plays through the mobile layout with a
+simulated output. The test does not exercise a Windows installer or real
+speakers. No test root remains in the application source.
 
 ## Owner boundaries
 
@@ -25,7 +74,7 @@ Before shipping, validate a second reader against the same files, verify the Win
 
 Start the album on the selected PC output. Expand **Local SDK controller** and choose **Allow controls**. The separate panel can play, pause, skip and restart the current track. Use **Disconnect controls**, collapse the panel or hide the page to withdraw approval. Local playback and purchases survive disconnect and expiry. **Close & lock** releases the temporary album, playhead and controls. This operation leaves the original files with the owner. It supplies no evidence of physical erasure for resale.
 
-The R7 implementation leaves existing pairing and `vp3.device.v1` unchanged. The trusted local shell makes authenticated, same-origin requests to the loopback endpoint `/api/v1/control/owned-music-r7`. The owner can inspect `capabilities` before opening. The protected `/open` route accepts encrypted copies up to 256 MiB with the matching separate recovery inputs. It stages encrypted media temporarily and keeps unlock material in memory. A verified VP3M 1.1 album can play its supported MP3 occurrences. For optional video the reader authenticates the blocks and displays the signed description and transcript. Use Reader 8 for video playback.
+The R7 implementation leaves existing pairing and `vp3.device.v1` unchanged. The trusted local shell makes authenticated, same-origin requests to the loopback endpoint `/api/v1/control/owned-music-r7`. The owner can inspect `capabilities` before opening. The protected `/open` route accepts encrypted copies up to 256 MiB with the matching separate recovery inputs. It stages encrypted media temporarily and keeps unlock material in memory. A verified VP3M 1.1 album can play its supported MP3 occurrences. For optional video the reader authenticates the blocks and displays the signed description and transcript. Use a compatible standalone reader for video playback.
 
 Only the owner shell can approve a single session for a playing source with a working output. The sandboxed panel offers a dedicated MessagePort. The shell checks its exact frame, opaque origin and one-time handshake. The panel receives only the session ID, supported actions, command acknowledgments and whether playback is active. It has no access to the owner page, cookie, listener ticket, file, evidence or network API. The same shell bridges the port to `/transport`. Session IDs alone grant no access to that route.
 

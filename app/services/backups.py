@@ -111,22 +111,33 @@ def _knowledge_references(connection: sqlite3.Connection, tables: set[str]) -> d
             raise BackupError("Too many knowledge file references.")
         refs[name] = (size, digest)
 
+    from .private_media_policy import private_record
     if "knowledge_documents" in tables:
-        for name, size, digest in connection.execute(
-            """SELECT kd.stored_name, kd.size_bytes, ki.content_hash
-               FROM knowledge_documents kd LEFT JOIN knowledge_items ki ON ki.id = kd.knowledge_item_id"""
+        # Preserve legacy references that predate individual descriptive
+        # columns. Select only fixed identifiers and retain all digest checks.
+        columns = {row[1].lower() for row in connection.execute("PRAGMA table_info(knowledge_documents)")}
+        original_field = "kd.original_name" if "original_name" in columns else "NULL"
+        media_field = "kd.media_type" if "media_type" in columns else "NULL"
+        for name, size, digest, original, media_type in connection.execute(
+            f"""SELECT kd.stored_name, kd.size_bytes, ki.content_hash, {original_field}, {media_field}
+                FROM knowledge_documents kd LEFT JOIN knowledge_items ki ON ki.id = kd.knowledge_item_id"""
         ):
             if not isinstance(name, str) or "/" in _safe_member_name(name):
                 raise BackupError("Backup contains an invalid stored knowledge-file name.")
+            if private_record({"original_name": original, "stored_name": name, "media_type": media_type}):
+                raise BackupError("Backup contains reserved private knowledge data.")
             add(name, size, digest)
-    from .private_media_policy import private_record
     if "workspace_sync_snapshots" in tables:
         for (raw,) in connection.execute("SELECT body_json FROM workspace_sync_snapshots"):
             if private_record(json.loads(raw)):
                 raise BackupError("Backup contains reserved private workspace data.")
-    for (raw,) in connection.execute("SELECT metadata_json FROM knowledge_items"):
+    columns = {row[1].lower() for row in connection.execute("PRAGMA table_info(knowledge_items)")}
+    source_field = "source_path" if "source_path" in columns else "NULL"
+    prefix_field = "substr(content,1,64)" if "content" in columns else "NULL"
+    for raw, source, prefix in connection.execute(
+            f"SELECT metadata_json, {source_field}, {prefix_field} FROM knowledge_items"):
         metadata = json.loads(raw or "{}")
-        if private_record(metadata):
+        if private_record({"metadata": metadata, "source_path": source, "content": prefix}):
             raise BackupError("Backup contains reserved private knowledge data.")
         if not isinstance(metadata, dict) or not isinstance(metadata.get("assets", []), list):
             raise BackupError("Invalid knowledge attachment metadata.")

@@ -280,7 +280,7 @@ def _language(value):
 
 class Album:
     """Seekable ciphertext input. Caller owns the handle and serializes access."""
-    def __init__(self, stream, backup, secret, trust, *, retained_corrections=None):
+    def __init__(self, stream, backup, secret, trust, *, retained_corrections=None, evidence_trust=None):
         self.stream = stream
         self._cursor = threading.Condition()
         self._busy = False
@@ -322,12 +322,14 @@ class Album:
         self._structure(kind, root, children, origins, findings)
         self.damaged = set()
         self._validate_media(h+index+seal, license[7])
+        self.history = {}
+        self.history_invalid = False
         self.evidence = {}
         self.evidence_gap = self.has_findings
         if retained_corrections is not None:
             from .vp3_evidence_r7 import resolve
             self.evidence, self.evidence_gap = resolve(
-                self, trust, h, user[2], retained_corrections, edition_id, origins, findings)
+                self, evidence_trust or trust, h, user[2], retained_corrections, edition_id, origins, findings)
 
 
     def _read(self, offset, size, *, audio=False):

@@ -20,7 +20,7 @@ import wave
 from ..config import settings
 from . import backups, restore_content, schema_readiness
 from .private_history import HistoryError, _LIMIT, _blob, _check_files, _directory, _epoch, _json, _owner, _stat
-from .private_media_policy import private_media_path
+from .private_media_policy import private_media_path, private_file_prefix
 from .restore_io import writer_lease
 from .restore_runtime import guard_normal_start
 
@@ -80,6 +80,8 @@ class _Projection:
     def member(self, path: Path, expected: str, size: int | None = None) -> bytes:
         if not path.is_relative_to(settings.data_dir) or path in self.files_seen:
             raise HistoryError("Duplicate or external file.")
+        if private_media_path(path):
+            raise HistoryError("Private music files belong in the separate owner kit.")
         _directory(path.parent)
         identity = _identity(path)
         if size is not None and identity[2] != size:
@@ -90,6 +92,8 @@ class _Projection:
         body = _blob(path, identity[2])
         if _identity(path) != identity or sha256(body).hexdigest() != expected:
             raise HistoryError("Source revision changed during capture.")
+        if private_file_prefix(body):
+            raise HistoryError("Private music files belong in the separate owner kit.")
         self.files_seen[path] = identity, expected
         return body
 

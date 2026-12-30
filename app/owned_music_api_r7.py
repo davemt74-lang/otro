@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import shutil
 import tempfile
@@ -17,14 +18,20 @@ from .services.owned_music_r7 import player
 from .services.owned_controls_r7 import (
     ACTIONS, FEATURES, FORMATS, IDLE_SECONDS, MAX_CONTROL, MAX_SESSION_SECONDS, negotiate,
 )
-from .services.vp3_reader_r7 import Album, MAX_FILE, Trust, integer, require
+from .services.owned_history_r7 import layout, open_verified
+from .services.vp3_reader_r7 import MAX_FILE, integer, require
+
+# This public module exists only in a separately staged, reviewed QA release.
+# Pin installation is unavailable to local clients and to remote controllers.
+try:
+    from .owned_music_pins_r7 import QA_AUTHORITIES
+except ModuleNotFoundError as exc:
+    if exc.name != __package__ + ".owned_music_pins_r7":
+        raise
+    QA_AUTHORITIES = ()
 
 router = APIRouter(prefix="/api/v1/control/owned-music-r7")
 HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
-# Release inputs. No deployed authority or retained trust snapshot was supplied.
-# Do not replace either pin with user input, an environment variable or album bytes.
-PINNED_ROOT = None
-TRUST_SNAPSHOT = None
 _loading = threading.Lock()
 _rendering = threading.Lock()
 
@@ -41,11 +48,6 @@ def _authorized(request, kind):
             and owner_session_matches(request.cookies.get("homeserver_owner")))
 
 
-def _trust():
-    require(PINNED_ROOT and TRUST_SNAPSHOT, "trust_required")
-    return Trust(PINNED_ROOT, TRUST_SNAPSHOT)
-
-
 def _describe(a, track):
     current = a.tracks[integer(track, 0, len(a.tracks)-1)]
     tabs = a.tabs+current[8]
@@ -54,6 +56,8 @@ def _describe(a, track):
                 tracks=[dict(title=t[5], enabled=t[7] not in a.damaged) for t in a.tracks],
                 custom=a.release[8], tabs=[row[1] for row in tabs],
                 evidence=a.evidence.get(current[0], []), gap=a.evidence_gap,
+                history=a.history.get(current[0], []), recovery=getattr(a, "recovery_mode", None),
+                generation=getattr(a, "signed_generation", None),
                 cover=a.release[6] is not None and a.release[6] not in a.damaged,
                 description=a.release[7] is not None and a.release[7] not in a.damaged)
 
@@ -79,7 +83,14 @@ def _tab(a, track, index, slide):
         return dict(image=base64.b64encode(a._small(asset)).decode("ascii"),
                     alt=asset.detail[2], caption=asset.detail[3], count=len(value))
     if kind == "credits" and a.has_findings:
-        raise ValueError("evidence_unavailable")
+        # Unstructured old credits cannot overrule a withdrawal. The separate
+        # history panel carries scope, limitations, issuer and correction state.
+        facts = a.evidence.get(current[0], [])
+        if not facts:
+            raise ValueError("evidence_unavailable")
+        lines = ["Current track · See Recording history for coverage and limitations."]
+        lines.extend(" · ".join(filter(None, [f["role"], f["credit"], f["result"]])) for f in facts)
+        return {"text": "\n".join(lines)}
     asset = a.assets[value]
     return {"cues" if asset.kind == "cues" else "text": a._small(asset)}
 
@@ -102,16 +113,16 @@ def _dispatch(data):
             _rendering.release()
     with player.lock:
         if data == {"action": "status"}:
-            return dict(player.status(), configured=bool(PINNED_ROOT and TRUST_SNAPSHOT))
+            return dict(player.status(), configured=bool(QA_AUTHORITIES))
         if data == {"action": "capabilities"}:
             return dict(v=1, contract="vp3.music.control.v1", reader=7,
                         formats=FORMATS, features=FEATURES, video="transcript",
                         codec="MPEG-1 Layer III", output="local", temporary=True,
-                        local_unlock=bool(PINNED_ROOT and TRUST_SNAPSHOT),
+                        local_unlock=bool(QA_AUTHORITIES),
                         credentials="memory", persistent_grant=False,
                         storage="temporary-ciphertext", protected_key_store=False,
-                        managedEnrollment=False, remoteKeyAccess=False, updates="release-only",
-                        offline="local-reader" if PINNED_ROOT and TRUST_SNAPSHOT else "trust-required",
+                        managedEnrollment=False, remoteKeyAccess=False, updates="signed-offline",
+                        offline="local-reader" if QA_AUTHORITIES else "trust-required",
                         idle_seconds=IDLE_SECONDS, max_session_seconds=MAX_SESSION_SECONDS,
                         maxMediaBytes=MAX_FILE, maxControlBytes=MAX_CONTROL, actions=ACTIONS)
         require(data.get("ticket") == player.ticket and player.album, "stale")
@@ -134,7 +145,9 @@ def _fail(exc):
     code = str(exc)
     if code not in {"locked", "claim_needed", "unsupported", "trust_required", "stale", "invalid_root",
                     "choose_position", "close_first", "damaged_track", "evidence_unavailable",
-                    "space_required", "loading", "view_changed", "start_locally", "controls_active"}:
+                    "space_required", "loading", "view_changed", "start_locally", "controls_active",
+                    "trust_history", "trust_conflict", "trust_rollback", "history_required",
+                    "record_limit", "invalid_updates"}:
         code = "unavailable"
     return JSONResponse({"error": code}, 409, HEADERS)
 
@@ -192,9 +205,12 @@ async def open_copy(request: Request):
     credentials = bytearray()
     source = None
     try:
-        trust = _trust()
+        require(QA_AUTHORITIES, "trust_required")
+        lengths = layout(request.headers.get("x-vp3-records"))
+        extra = sum(lengths)
+        hasher = hashlib.sha256()
         require(player.status()["state"] == "empty", "close_first")
-        length = integer(int(request.headers["content-length"]), 46, MAX_FILE+557)
+        length = integer(int(request.headers["content-length"]), 46+extra, MAX_FILE+557+extra)
         require(shutil.disk_usage(tempfile.gettempdir()).free >= length+(256 << 20), "space_required")
         source = tempfile.TemporaryFile("w+b", prefix="vp3-staging-")
         remaining = length
@@ -207,17 +223,28 @@ async def open_copy(request: Request):
                 chunk = chunk[n:]
             if len(credentials) == 2 and len(chunk):
                 declared = integer(int.from_bytes(credentials, "big"), 1, 512)
-                require(length-45-declared <= MAX_FILE)
+                require(0 < length-45-declared-extra <= MAX_FILE)
             if len(credentials) >= 2 and len(chunk):
-                n = min(len(chunk), 45+declared-len(credentials))
+                n = min(len(chunk), 45+declared+extra-len(credentials))
                 credentials.extend(chunk[:n])
                 if len(chunk) > n:
+                    hasher.update(chunk[n:])
                     await run_in_threadpool(source.write, chunk[n:])
-        require(remaining == 0 and len(credentials) >= 46 and _authorized(request, kind))
+        require(remaining == 0 and len(credentials) >= 46+extra and _authorized(request, kind))
+        offset = 45+declared
+        backup = bytes(credentials[45:offset])
+        records = []
+        for n in lengths:
+            records.append(bytes(credentials[offset:offset+n]))
+            offset += n
         try:
-            album = await run_in_threadpool(Album, source, bytes(credentials[45:]), bytes(credentials[2:45]), trust)
+            album = await run_in_threadpool(open_verified, settings.data_dir, QA_AUTHORITIES,
+                                            source, backup, bytes(credentials[2:45]), hasher.digest(),
+                                            records, lambda: _authorized(request, kind))
         except (ValueError, IndexError, KeyError, TypeError) as exc:
-            if str(exc) in {"locked", "claim_needed", "unsupported", "trust_required"}:
+            if str(exc) in {"locked", "claim_needed", "unsupported", "trust_required",
+                            "trust_history", "trust_conflict", "trust_rollback", "history_required",
+                            "record_limit", "invalid_updates"}:
                 raise
             raise ValueError("invalid_root") from exc
         require(_authorized(request, kind))
