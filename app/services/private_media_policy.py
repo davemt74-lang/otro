@@ -98,7 +98,9 @@ def public_index_item(root, relative):
     try:
         base = Path(root)
         name = Path(relative)
-        if not base.is_absolute() or name.is_absolute() or ".." in name.parts:
+        # A drive-relative name or rooted Windows path can replace the
+        # approved root even when Path.is_absolute() is false.
+        if not base.is_absolute() or name.anchor or ".." in name.parts:
             return False
         candidate = base/name
         return candidate.resolve(strict=True) == candidate and public_file(candidate)

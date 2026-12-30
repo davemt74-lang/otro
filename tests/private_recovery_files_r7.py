@@ -26,6 +26,9 @@ def digest(blob):
 
 
 with tempfile.TemporaryDirectory() as directory:
+    # Windows TEMP can use a shortened user directory. Use the real owner
+    # root as the other file-identity tests do. Aliases must remain ineligible.
+    directory = str(Path(directory).resolve(strict=True))
     os.environ["HOMESERVER_DATA_DIR"] = directory
     from app.database import initialize_database, db
     from app.services import backups, knowledge, private_history_snapshot, workspace_sync
@@ -107,7 +110,14 @@ with tempfile.TemporaryDirectory() as directory:
     ordinary = root / "notes.txt"
     for blob in controls:
         ordinary.write_bytes(blob)
+        assert ordinary.resolve(strict=True) == ordinary
+        assert privacy.public_file(ordinary)
         assert privacy.public_index_item(root, ordinary.name)
+        assert not privacy.public_index_item(root, str(ordinary))
+        assert not privacy.public_index_item(root, "../files/notes.txt")
+        if os.name == "nt":
+            assert not privacy.public_index_item(root, ordinary.drive + ordinary.name)
+            assert not privacy.public_index_item(root, str(ordinary)[2:])
     original = Path(backups.create_backup("privacy-control")["path"])
     valid = original.read_bytes()
     backups.stage_restore(io.BytesIO(valid))
