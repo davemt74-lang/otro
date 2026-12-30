@@ -88,6 +88,7 @@ def main(panel=None):
                     page.reload()
                     page.wait_for_selector("#active:visible")
                     assert api.player.sample > initial and api.player.index == 0
+                    expect(page.locator("#details")).to_contain_text("VP3M 1.0")
                     page.locator("#controls summary").click()
                     page.locator("#allow").click()
                     frame = page.frame_locator("#controller iframe")

@@ -55,7 +55,7 @@ def _describe(a, track):
     # The owner UI warns about withheld statements, including a signed
     # dispute on this track even when the sequence itself is complete.
     withheld = a.evidence_gap or any(row["state"] == "disputed" for row in history)
-    return dict(title=a.release[0], artist=a.release[1], approved=a.approved,
+    return dict(format=a.profile, title=a.release[0], artist=a.release[1], approved=a.approved,
                 edition=a.release[2], released=a.release[3], language=a.release[4], explicit=bool(a.release[5]),
                 tracks=[dict(title=t[5], enabled=t[7] not in a.damaged) for t in a.tracks],
                 custom=a.release[8], tabs=[row[1] for row in tabs],
@@ -133,6 +133,7 @@ def _dispatch(data):
         if set(data) == {"action", "ticket", "epoch", "peer"} and data["action"] == "allow":
             require(integer(data["epoch"]) == player.epoch, "view_changed")
             negotiate(data["peer"])
+            require(data["peer"]["format"] == player.album.profile, "unsupported")
             player.controls.approve(player)
             return dict(player.status(), actions=ACTIONS)
         if set(data) == {"action", "ticket", "controller"} and data["action"] == "disconnect":

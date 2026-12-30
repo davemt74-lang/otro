@@ -47,7 +47,7 @@
   }
   const pairs = entries => entries.map(([key, value]) => key + ' · ' + value).join('\n');
   const clock = s => Math.floor(s/60) + ':' + String(Math.floor(s%60)).padStart(2,'0');
-  let state, pending = false, drag = false, dragEpoch, tabVersion = 0, cues = [], timer, queued;
+  let state, albumFormat, pending = false, drag = false, dragEpoch, tabVersion = 0, cues = [], timer, queued;
   let channel, leaving = false;
   function detach() {
     if (channel) {
@@ -119,6 +119,7 @@
     return b;
   }
   function clearPanel() {
+    albumFormat = null;
     tabVersion++;
     cues = [];
     for (const id of ['content','release','artist','tabs','details','tracks','evidence']) el(id).replaceChildren();
@@ -173,9 +174,10 @@
     if (!state?.ticket || next.track !== state.track || el('active').hidden) {
       clearPanel();
       const data = await request({action:'describe',ticket:next.ticket,track:next.track});
+      albumFormat = data.format;
       el('artist').textContent = data.artist;
       el('release').textContent = data.title;
-      el('details').textContent = [data.edition, data.released, data.language, data.explicit && 'Explicit',
+      el('details').textContent = [albumFormat, data.edition, data.released, data.language, data.explicit && 'Explicit',
         'Edition approved ' + new Date(1000*data.approved).toLocaleDateString(),
         data.generation && 'Signed record ' + data.generation,
         data.recovery === 'witness' && 'Verified with independent pre-incident proof',
@@ -295,7 +297,7 @@
   el('back').onclick = () => command('seek', 0);
   el('close').onclick = () => { detach(); command('close'); };
   el('allow').onclick = () => run({action:'allow', ticket:state.ticket, epoch:state.epoch,
-    peer:{v:1, format:'VP3M 1.1', requires:['occurrence','session-only','bounded-seek']}});
+    peer:{v:1, format:albumFormat, requires:['occurrence','session-only','bounded-seek']}});
   el('disconnect').onclick = disconnect;
   el('controls').ontoggle = () => {
     if (!el('controls').open && channel) disconnect();

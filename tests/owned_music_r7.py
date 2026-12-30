@@ -175,6 +175,34 @@ def issue(rate=44100, channels=2, variable=False, seconds=17, *, states=(), edit
 
 
 class ReaderTest(unittest.TestCase):
+    def test_signed_profile_negotiation(self):
+        from app import owned_music_api_r7 as api
+        from app.services.owned_music_r7 import Player
+        from unittest.mock import patch
+        def film(body, children, storage, parts, extensions):
+            key, raw = new_id(), b"private test film"
+            body[8].append([key, "mp4", len(raw), digest(raw), [320, 180, 1000, "Stage", []]])
+            storage.append([key, 0, len(raw), [digest(raw)]])
+            parts.append(raw)
+            body[7].append(["video", "Extra", "en", key])
+        for prepare, expected, wrong in ((None, "VP3M 1.0", "VP3M 1.1"), (film, "VP3M 1.1", "VP3M 1.0")):
+            album = (issue(seconds=1, prepare=prepare) if prepare else issue(seconds=1)).open()
+            owner = Player()
+            try:
+                state = owner.install(album, "")
+                with patch.object(api, "player", owner), patch.object(owner.controls, "approve") as approve:
+                    desc = api._dispatch(dict(action="describe", ticket=state["ticket"], track=0))
+                    self.assertEqual(desc["format"], expected)
+                    request = dict(action="allow", ticket=state["ticket"], epoch=state["epoch"],
+                                   peer=dict(format=wrong, v=1, requires=["session-only"]))
+                    self.assertRaisesRegex(ValueError, "unsupported", api._dispatch, request)
+                    approve.assert_not_called()
+                    request["peer"]["format"] = expected
+                    api._dispatch(request)
+                    approve.assert_called_once_with(owner)
+            finally:
+                owner.close()
+
     def test_video_is_transcript_only_with_bounded_captions(self):
         from app.owned_music_api_r7 import _tab
         key = new_id()

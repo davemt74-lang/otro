@@ -320,6 +320,9 @@ class Album:
             last = name
         self.assets = self._layout(assets, storage, 112+d, end)
         self._structure(kind, root, children, origins, findings)
+        # The signed asset inventory defines the album profile. The R7
+        # application version and the binary header are separate identifiers.
+        self.profile = "VP3M 1.1" if any(asset.kind == "mp4" for asset in self.assets.values()) else "VP3M 1.0"
         self.damaged = set()
         self._validate_media(h+index+seal, license[7])
         self.history = {}
