@@ -14,6 +14,9 @@ from starlette.responses import JSONResponse
 from .config import settings
 from .private_storage_api import _unique
 from .services.owned_music_r7 import player
+from .services.owned_controls_r7 import (
+    ACTIONS, FEATURES, FORMATS, IDLE_SECONDS, MAX_CONTROL, MAX_SESSION_SECONDS, negotiate,
+)
 from .services.vp3_reader_r7 import Album, MAX_FILE, Trust, integer, require
 
 router = APIRouter(prefix="/api/v1/control/owned-music-r7")
@@ -66,6 +69,11 @@ def _tab(a, track, index, slide):
         kind, _, _, value = tabs[integer(index, 0, len(tabs)-1)]
     if kind == "custom":
         return dict(pairs=value)
+    if kind == "video":
+        asset = a.assets[value]
+        require(asset.kind == "mp4" and value not in a.damaged)
+        return dict(video_description=asset.detail[3],
+                    transcript=[row[2] for row in asset.detail[4]])
     if kind == "photos":
         asset = a.assets[value[integer(slide, 0, len(value)-1)]]
         return dict(image=base64.b64encode(a._small(asset)).decode("ascii"),
@@ -95,7 +103,27 @@ def _dispatch(data):
     with player.lock:
         if data == {"action": "status"}:
             return dict(player.status(), configured=bool(PINNED_ROOT and TRUST_SNAPSHOT))
+        if data == {"action": "capabilities"}:
+            return dict(v=1, contract="vp3.music.control.v1", reader=7,
+                        formats=FORMATS, features=FEATURES, video="transcript",
+                        codec="MPEG-1 Layer III", output="local", temporary=True,
+                        local_unlock=bool(PINNED_ROOT and TRUST_SNAPSHOT),
+                        credentials="memory", persistent_grant=False,
+                        storage="temporary-ciphertext", protected_key_store=False,
+                        managedEnrollment=False, remoteKeyAccess=False, updates="release-only",
+                        offline="local-reader" if PINNED_ROOT and TRUST_SNAPSHOT else "trust-required",
+                        idle_seconds=IDLE_SECONDS, max_session_seconds=MAX_SESSION_SECONDS,
+                        maxMediaBytes=MAX_FILE, maxControlBytes=MAX_CONTROL, actions=ACTIONS)
         require(data.get("ticket") == player.ticket and player.album, "stale")
+        if set(data) == {"action", "ticket", "epoch", "peer"} and data["action"] == "allow":
+            require(integer(data["epoch"]) == player.epoch, "view_changed")
+            negotiate(data["peer"])
+            player.controls.approve(player)
+            return dict(player.status(), actions=ACTIONS)
+        if set(data) == {"action", "ticket", "controller"} and data["action"] == "disconnect":
+            require(data["controller"] == player.controls.active(), "stale")
+            player.controls.revoke()
+            return player.status()
         if set(data) == {"action", "ticket", "track"} and data["action"] == "describe":
             return _describe(player.album, data["track"])
         require(set(data) == {"action", "ticket", "value", "epoch"})
@@ -106,7 +134,7 @@ def _fail(exc):
     code = str(exc)
     if code not in {"locked", "claim_needed", "unsupported", "trust_required", "stale", "invalid_root",
                     "choose_position", "close_first", "damaged_track", "evidence_unavailable",
-                    "space_required", "loading", "view_changed"}:
+                    "space_required", "loading", "view_changed", "start_locally", "controls_active"}:
         code = "unavailable"
     return JSONResponse({"error": code}, 409, HEADERS)
 
@@ -126,6 +154,31 @@ async def control(request: Request):
         return JSONResponse(result, headers=HEADERS)
     except Exception as exc:
         return _fail(exc)
+
+
+@router.post("/transport")
+async def transport(request: Request):
+    # Only the owner's local bridge calls this. The untrusted controller
+    # communicates with that bridge over a dedicated, revocable MessagePort.
+    if not _authorized(request, "application/json"):
+        return JSONResponse({"error": "denied"}, 403, HEADERS)
+    try:
+        raw = bytearray()
+        async for chunk in request.stream():
+            require(len(chunk)+len(raw) <= MAX_CONTROL)
+            raw.extend(chunk)
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+
+        def execute():
+            with player.lock:
+                require(_authorized(request, "application/json"))
+                return player.controls.dispatch(player, data)
+
+        result = await run_in_threadpool(execute)
+        return JSONResponse(result, headers=HEADERS)
+    except Exception:
+        # No owner details or verification oracle for rejected commands.
+        return JSONResponse({"error": "unavailable"}, 409, HEADERS)
 
 
 @router.post("/open")

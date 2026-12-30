@@ -9,6 +9,8 @@
     trust_required: 'This build needs the approved publisher and purchase keys. Keep the original file and listener backup.',
     denied: 'Open Music from the local HomeServer owner session.',
     loading: 'Another copy is being checked.',
+    start_locally: 'Start playback here first.',
+    controls_active: 'Disconnect the previous controller first.',
     unsupported: 'This file needs a different reader.',
     invalid_root: 'The file or its license failed verification. Keep the original and check another copy.',
     incomplete: 'This copy is incomplete. Only verified tracks and extras are available.',
@@ -25,11 +27,12 @@
     unavailable: 'Unable to open this item. Keep the original copy.'
   };
   const fail = e => note(reasons[e.message] || reasons.unavailable);
-  async function request(body, open = false) {
-    const res = await fetch(url + (open ? '/open' : ''), {
+  async function request(body, open = false, transport = false) {
+    const res = await fetch(url + (open ? '/open' : transport ? '/transport' : ''), {
       method:'POST', credentials:'same-origin', cache:'no-store', redirect:'error',
+      keepalive:!open && body.action === 'disconnect',
       headers:{'X-VP3-Local':'owned-music-r7','Content-Type':open ? 'application/octet-stream' : 'application/json'},
-      body:open ? body : JSON.stringify(body)
+      body:open || transport ? body : JSON.stringify(body)
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'denied');
@@ -38,6 +41,70 @@
   const pairs = entries => entries.map(([key, value]) => key + ' · ' + value).join('\n');
   const clock = s => Math.floor(s/60) + ':' + String(Math.floor(s%60)).padStart(2,'0');
   let state, pending = false, drag = false, dragEpoch, tabVersion = 0, cues = [], timer, queued;
+  let channel, leaving = false;
+  function detach() {
+    if (channel) {
+      clearTimeout(channel.timer);
+      channel.stop.abort();
+      channel.port?.close();
+    }
+    channel = null;
+    el('controller').replaceChildren();
+    el('connection').textContent = '';
+  }
+  function disconnect() {
+    if (!state?.controller) return;
+    const {ticket, controller} = state;
+    detach();
+    // Revocation must leave the page even when a poll is in flight and
+    // pagehide follows visibilitychange without another event-loop turn.
+    request({action:'disconnect', ticket, controller}).catch(() => {}).finally(() => {
+      if (!leaving && state?.ticket === ticket) run({action:'status'});
+    });
+  }
+  function attach(session, actions) {
+    detach();
+    const frame = document.createElement('iframe');
+    frame.title = 'Transport controls';
+    frame.height = 175;
+    frame.sandbox = 'allow-scripts';
+    frame.referrerPolicy = 'no-referrer';
+    frame.src = '/assets/owned-controller-r7.html';
+    const local = channel = {session, stop:new AbortController()};
+    local.timer = setTimeout(() => { if (channel === local) disconnect(); }, 8000);
+    window.addEventListener('message', event => {
+      if (event.source !== frame.contentWindow || channel !== local || local.port) return;
+      if (event.origin !== 'null' || event.data !== 'vp3-controller-ready-v1' ||
+          event.ports.length !== 1 || document.hidden) return disconnect();
+      clearTimeout(local.timer);
+      local.stop.abort();
+      const port = local.port = event.ports[0];
+      const end = () => { if (channel === local) disconnect(); };
+      let busy = false;
+      port.onmessageerror = end;
+      port.addEventListener('close', end, {once:true});
+      port.onmessage = async ({data}) => {
+        if (channel !== local) return;
+        if (busy || !frame.isConnected || document.hidden) return end();
+        busy = true;
+        try {
+          if (typeof data !== 'string' || data.length > 16384 ||
+              new TextEncoder().encode(data).length > 16384) throw Error();
+          const command = JSON.parse(data);
+          if (command?.session !== session || command.v !== 1 ||
+              !Number.isSafeInteger(command.seq) || !actions.includes(command.action)) throw Error();
+          const key = command.action === 'seek' ? 'ms' : command.action === 'select' ? 'index' : null;
+          if (Object.keys(command).length !== (key ? 5 : 4) ||
+              (key && !Number.isSafeInteger(command[key]))) throw Error();
+          // Preserve the original bytes so the server can detect duplicate names.
+          const {v, seq, playing} = await request(data, false, true);
+          if (channel === local) port.postMessage({v, seq, playing});
+        } catch { end(); } finally { busy = false; }
+      };
+      port.postMessage({v:1, session, actions});
+    }, {signal:local.stop.signal});
+    el('controller').append(frame);
+  }
   function button(name, action) {
     const b = document.createElement('button');
     b.textContent = name;
@@ -64,6 +131,8 @@
         img.src = 'data:image/png;base64,' + row.image;
         panel.append(img, row.caption || '');
         if (row.count > 1) panel.append(button('Next picture', () => show(index, (slide+1)%row.count)));
+      } else if (row.video_description) {
+        panel.textContent = ['Use Reader 8 for video.', row.video_description, ...row.transcript].join('\n');
       } else if (row.cues) {
         cues = row.cues;
         updateTime();
@@ -80,6 +149,7 @@
     if (cues.length) el('content').textContent = cues.find(([a,b]) => a <= sample && sample < b)?.[2] || '';
   }
   async function display(next) {
+    if (channel && channel.session !== next.controller) detach();
     if (next.state === 'empty') {
       clearPanel();
       state = next;
@@ -127,6 +197,10 @@
     }
     if (next.reason || state?.reason) note(reasons[next.reason] || 'Unlocked for this session · PC output only');
     state = next;
+    el('allow').hidden = !!next.controller;
+    el('allow').disabled = !next.can_allow;
+    el('disconnect').hidden = !next.controller;
+    el('connection').textContent = next.controller ? 'Session controls active on this PC.' : '';
     el('play').textContent = state.requested ? 'Pause' : 'Play';
     el('loop').setAttribute('aria-pressed', String(state.repeat));
     updateTime();
@@ -145,17 +219,31 @@
     clearTimeout(timer);
     try {
       const next = await request(body, open);
+      if (leaving) {
+        if (body.action === 'allow' && next.controller) {
+          await request({action:'disconnect', ticket:next.ticket, controller:next.controller});
+        }
+        return;
+      }
       await display(next.state === 'empty' && !('configured' in next) ? await request({action:'status'}) : next);
+      if (!open && body.action === 'allow' && next.controller) {
+        if (!leaving && !document.hidden && el('controls').open) attach(next.controller, next.actions);
+        else disconnect();
+      }
       if (next.ticket) refresh();
     } catch (e) {
-      if (e.message === 'denied' || e.message === 'stale') clearPanel();
+      if (e.message === 'denied' || e.message === 'stale') {
+        state = queued = null;
+        detach();
+        clearPanel();
+      }
       else if (state?.ticket) refresh();
       fail(e);
     } finally {
       pending = false;
       const command = queued;
       queued = null;
-      if (command && command.ticket === state?.ticket) run(command);
+      if (!leaving && command && command.ticket === state?.ticket) run(command);
     }
   }
   function command(action, value = null, epoch = state?.epoch) {
@@ -175,7 +263,28 @@
   el('tracks').onchange = () => command('select', Number(el('tracks').value));
   el('play').onclick = () => command(el('play').textContent === 'Play' ? 'play' : 'pause');
   el('back').onclick = () => command('seek', 0);
-  el('close').onclick = () => command('close');
+  el('close').onclick = () => { detach(); command('close'); };
+  el('allow').onclick = () => run({action:'allow', ticket:state.ticket, epoch:state.epoch,
+    peer:{v:1, format:'VP3M 1.1', requires:['occurrence','session-only','bounded-seek']}});
+  el('disconnect').onclick = disconnect;
+  el('controls').ontoggle = () => {
+    if (!el('controls').open && channel) disconnect();
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && channel) disconnect();
+  });
+  window.addEventListener('pagehide', () => {
+    leaving = true;
+    const {ticket,controller} = state || {};
+    if (controller && channel?.session === controller) {
+      request({action:'disconnect',ticket,controller}).catch(() => {});
+    }
+    detach();
+    clearPanel();
+    clearTimeout(timer);
+    document.querySelector('form').reset();
+  });
+  window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
   el('loop').onclick = () => command('repeat', !state.repeat);
   el('seek').oninput = () => { if (!drag) dragEpoch = state.epoch; drag = true; };
   el('seek').onchange = () => { drag = false; command('seek', Number(el('seek').value), dragEpoch); };

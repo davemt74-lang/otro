@@ -2,7 +2,7 @@
 <html lang="en"><head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; form-action 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; img-src data:; form-action 'none'; base-uri 'none'">
   <meta name="referrer" content="no-referrer">
   <title>Music · HomeServer</title>
   <link rel="stylesheet" href="/assets/owned-music-r7.css">
@@ -15,7 +15,8 @@
   <p id="message" role="status" aria-live="polite">Checking the local reader…</p>
   <section id="open" hidden>
     <h2>Open .vp3</h2>
-    <p>Choose a personal VP3 or Stoneward purchase and the matching listener backup. Playback uses this PC’s speakers. Keep your original files and store the unlock secret separately.</p>
+    <p>Choose a personal VP3 or Stoneward purchase and the matching listener backup. Playback uses this PC’s selected output. Keep your original files and store the unlock secret separately.</p>
+    <p>Up to 256 MiB. VP3M 1.0 and 1.1 audio. Open video in the standalone Reader 8.</p>
     <form autocomplete="off">
       <label>Personal copy<input id="media" type="file" accept=".vp3" required></label>
       <label>Listener backup<input id="backup" type="file" accept=".vp3b" required></label>
@@ -30,6 +31,14 @@
     <label>Track<select id="tracks"></select></label>
     <nav id="tabs" aria-label="Album information"></nav>
     <article aria-live="off" id="content"></article>
+    <details id="controls">
+      <summary>Local SDK controller</summary>
+      <p>Start playback here first. Allow a separate control panel to play, pause, skip or seek on this album for up to one hour. It sees only whether playback is active.</p>
+      <button id="allow" disabled>Allow controls</button>
+      <button id="disconnect" hidden>Disconnect controls</button>
+      <div id="controller"></div>
+      <p id="connection" role="status"></p>
+    </details>
     <footer>
       <label id="time" for="seek"></label>
       <input type="range" id="seek" min="0" value="0" aria-label="Track position">
@@ -39,7 +48,7 @@
         <button id="loop" aria-pressed="false">Repeat</button>
         <button id="close">Close &amp; lock</button>
       </div>
-      <p>Playback continues when this tab closes. Choose Close &amp; lock before changing listeners.</p>
+      <p>Disconnecting controls or closing this tab leaves music available. Close &amp; lock clears the session and playhead. It does not erase your files or certify this PC for resale.</p>
     </footer>
   </section>
 </main>

@@ -21,11 +21,36 @@ Before shipping, validate a second reader against the same files, verify the Win
 - Starting native turn or streaming microphone capture drains and pauses the owned output. Ending capture releases only that hold. Native WAV speech reduces music gain to one fifth while speech is active. A manual pause stays in effect. Browser and third-party audio routes still require physical device testing.
 - The optional archive reader in `music_recovery_r7.OfflineKitReader` checks independently supplied reader and decoder pins, trust, listener and issued unit. It can replay authenticated correction history from an approved kit. Direct temporary opens suppress unsupported claims, including credits dependent on unresolved history. An isolated successful decode does not certify an independent backup or cold restart.
 
+## Local SDK controls
+
+Start the album on the selected PC output. Expand **Local SDK controller** and choose **Allow controls**. The separate panel can play, pause, skip and restart the current track. Use **Disconnect controls**, collapse the panel or hide the page to withdraw approval. Local playback and purchases survive disconnect and expiry. **Close & lock** releases the temporary album, playhead and controls. This operation leaves the original files with the owner. It supplies no evidence of physical erasure for resale.
+
+The R7 implementation leaves existing pairing and `vp3.device.v1` unchanged. The trusted local shell makes authenticated, same-origin requests to the loopback endpoint `/api/v1/control/owned-music-r7`. The owner can inspect `capabilities` before opening. The protected `/open` route accepts encrypted copies up to 256 MiB with the matching separate recovery inputs. It stages encrypted media temporarily and keeps unlock material in memory. A verified VP3M 1.1 album can play its supported MP3 occurrences. For optional video the reader authenticates the blocks and displays the signed description and transcript. Use Reader 8 for video playback.
+
+Only the owner shell can approve a single session for a playing source with a working output. The sandboxed panel offers a dedicated MessagePort. The shell checks its exact frame, opaque origin and one-time handshake. The panel receives only the session ID, supported actions, command acknowledgments and whether playback is active. It has no access to the owner page, cookie, listener ticket, file, evidence or network API. The same shell bridges the port to `/transport`. Session IDs alone grant no access to that route.
+
+The `vp3.music.control.v1` wire format uses UTF-8 JSON text up to 16 KiB. Request a supported format and declare required features before approval. Unknown dependencies block approval. Optional declarations can be ignored. Each command contains exactly `v`, `session`, `seq` and `action` plus the required argument below. The session is 32 lowercase hex digits. The sequence starts at 1 and advances by one per accepted command.
+
+| Action | Argument |
+| --- | --- |
+| `play`, `pause`, `status` | None |
+| `previous`, `next` | None. Stops at album boundaries. |
+| `seek` | `ms` as an integer offset within the selected occurrence |
+| `select` | `index` as a zero-based occurrence number |
+
+The reply contains `v`, `seq` and `playing`. Use one in-flight command. Reapprove after a disconnect or ambiguous failure. A session expires after 60 seconds without an accepted message and always ends within one hour on the monotonic clock. Closing the album, a microphone hold or output failure also withdraws authority. A changed or uncertain output requires a fresh local position choice. These checks apply only to the temporary control channel. Offline playback has no renewal interval.
+
 ## Rehearsals
 
 Run `python tests/owned_music_r7.py` with the repository dependencies. It creates fresh keys and local signal markers in memory. It tests signed personal copies, role and recipient failure, encrypted backup, corrections, corrupted assets, repeated occurrences, seeking, native interruptions, stale controls, restored media indexes and the authenticated API.
 
 Run `python tests/owned_music_browser_r7.py` with Chromium installed for Playwright. This uses an isolated loopback port and a disposable identity. The test checks missing trust, explicit unlock, tab refresh, closing and zero external requests. Both rehearsals use simulated audio devices. The measured bytes are the input to the output adapter.
+
+To check the same SDK client as the storefront, render `php assets/vp3-player/controller.php > controller.html` in either trusted web checkout. Pass the generated path to `python tests/owned_music_browser_r7.py --panel /path/to/controller.html`. This uses the client HTML inside the R7 sandbox and a disposable local server. It exercises the wire contract independently of the web server deployment.
+
+For the independent storefront test, generate the synthetic QA editions in a VP3 checkout with `node tests/vp3-player-fixture.mjs QA marker.mp3 --recovery --edition` using the audio suite's 312-second marker. Run `python tests/owned_music_pair_r7.py /path/to/QA` here. It uses one test listener across the VP3 and Stoneward editions, blocks network connections, checks the unclaimed and later-key cases, decodes all A–B–A occurrences after control expiry and opens the original files on a fresh player. Temporary QA trust is confined to this test.
+
+Run `python tests/owned_music_sustained_r7.py 20` for a short timing screen. The full run takes `900` seconds. A failed timing run blocks qualification even when every sample matches. Both use a simulated sink. Physical output, firmware rollback, power loss, a second OS user, real device reset and independent erasure checks still need separate hardware evidence.
 
 ## Reader qualification
 

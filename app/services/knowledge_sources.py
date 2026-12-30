@@ -13,7 +13,7 @@ from typing import Any
 
 from ..config import settings
 from ..database import db
-from .private_media_policy import private_media_path, private_media_bytes, public_file
+from .private_media_policy import private_media_path, private_file_prefix, public_file
 from .knowledge import KnowledgeImportError, SUPPORTED_EXTENSIONS, _replace_chunks, extract_text
 
 
@@ -352,7 +352,7 @@ def _read_file(path: Path) -> tuple[bytes, str, int, int]:
                 status_code=413,
             )
         data = path.read_bytes()
-        if private_media_bytes(data):
+        if private_file_prefix(data):
             raise KnowledgeImportError("Private or linked inputs cannot be indexed.")
         after = path.stat()
     except KnowledgeImportError:

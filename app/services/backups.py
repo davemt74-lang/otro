@@ -119,8 +119,15 @@ def _knowledge_references(connection: sqlite3.Connection, tables: set[str]) -> d
             if not isinstance(name, str) or "/" in _safe_member_name(name):
                 raise BackupError("Backup contains an invalid stored knowledge-file name.")
             add(name, size, digest)
+    from .private_media_policy import private_record
+    if "workspace_sync_snapshots" in tables:
+        for (raw,) in connection.execute("SELECT body_json FROM workspace_sync_snapshots"):
+            if private_record(json.loads(raw)):
+                raise BackupError("Backup contains reserved private workspace data.")
     for (raw,) in connection.execute("SELECT metadata_json FROM knowledge_items"):
         metadata = json.loads(raw or "{}")
+        if private_record(metadata):
+            raise BackupError("Backup contains reserved private knowledge data.")
         if not isinstance(metadata, dict) or not isinstance(metadata.get("assets", []), list):
             raise BackupError("Invalid knowledge attachment metadata.")
         for asset in metadata.get("assets", []):
@@ -642,6 +649,13 @@ def _validate_payload(root: Path, manifest: dict[str, Any], entries: list[dict[s
     database = _validate_sqlite_database(path)
     if manifest["schema_version"] != database["schema_version"]:
         raise BackupError("Backup manifest schema version does not match its database.")
+    # Inspect the staged bytes on creation AND every restore. Failing closed
+    # preserves the previous recovery point and never drops a referenced file.
+    from .private_media_policy import public_file
+    for item in entries:
+        relative = item["path"]
+        if relative != "database/homeserver.db" and not public_file(root / PurePosixPath(relative)):
+            raise BackupError("Backup contains an inaccessible or reserved private file.")
     by_path = {item["path"]: item for item in entries}
     for name, expected in database["references"].items():
         entry = by_path.get("knowledge/files/" + name)

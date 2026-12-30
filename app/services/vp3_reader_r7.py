@@ -1,4 +1,4 @@
-"""Read-only, offline VP3M 1.0 profile. No downloader, plaintext fallback or file writer.
+"""Read-only, offline VP3M 1.0 and 1.1 audio profile. No downloader or file writer.
 
 The host supplies a release-pinned root and trust snapshot independently of
 the album. Only signed summaries are eligible for display. Evidence statements
@@ -351,6 +351,7 @@ class Album:
     def _layout(self, assets, storage, cursor, end):
         items(storage, len(items(assets, 1, 1024)))
         result = {}
+        videos = 0
         total = images = pixels = other = facts = block = audio = 0
         for row, layout in zip(assets, storage):
             key, kind, size, sha, info = items(row, 5)
@@ -392,6 +393,21 @@ class Album:
                 else:
                     other += size
                     require(size <= 1 << 20 and other <= 8 << 20)
+            elif kind == "mp4":
+                # VP3M 1.1 optional extra. Authenticate without loading the
+                # video into an output decoder or serving an asset URL.
+                videos += 1
+                width, height, duration, alt, captions = items(info, 5)
+                require(videos <= 4 and size <= 24 << 20)
+                require(integer(width, 1, 1920)*integer(height, 1, 1920) <= 2073600)
+                integer(duration, 1, 300000)
+                text(alt, 512)
+                previous = 0
+                for caption in items(captions, 0, 512):
+                    start, stop, value = items(caption, 3)
+                    integer(start, previous, duration-1)
+                    previous = integer(stop, start+1, duration)
+                    text(value, 512)
             elif kind in ("jpeg", "png"):
                 w, height, alt, caption = items(info, 4)
                 images += 1
@@ -433,6 +449,10 @@ class Album:
                 if tag == "photos":
                     for key in items(value, 1, 128):
                         ref(key, ("jpeg", "png"))
+                elif tag == "video":
+                    require(samples is None)
+                    video = ref(value, ("mp4",))
+                    require(not video.detail[4] or language is not None)
                 elif tag in ("notes", "credits"):
                     ref(value, ("text",))
                 elif tag == "lyrics":
@@ -553,7 +573,7 @@ class Album:
         return raw
 
     def _small(self, asset):
-        require(asset.kind != "mp3" and asset.name not in self.damaged)
+        require(asset.kind not in ("mp3", "mp4") and asset.name not in self.damaged)
         raw = b"".join(self._block(asset, i) for i in range(len(asset.hashes)))
         if asset.size != asset.packed:
             decoder = zlib.decompressobj()
@@ -591,7 +611,9 @@ class Album:
             if a.name in self.damaged:
                 continue
             try:
-                if a.kind == "mp3":
+                if a.kind == "mp4":
+                    require(asset_digest.digest() == a.fingerprint)
+                elif a.kind == "mp3":
                     require(asset_digest.digest() == a.fingerprint)
                     # Headers alone cannot prove that the payload decodes. Test once
                     # per asset, including frames removed by the final trim.

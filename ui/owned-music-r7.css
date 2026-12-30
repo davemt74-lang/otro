@@ -21,3 +21,7 @@ footer p, #details {font-size:.88rem; color:#bbcccf}
 .artist, #details {overflow-wrap:anywhere}
 #seek {padding:0; accent-color:#95edda; margin-bottom:1rem}
 @media(max-width:30rem) {main {padding:.45rem}section {padding:.9rem}button {font-size:.9rem}#close {margin-left:0}}
+#controls {border-top:1px solid #395052; font-size:.9rem; padding:1rem 0}
+#controls summary {cursor:pointer; color:#a5e2d6}
+#controller iframe {border:0; display:block; width:100%; margin:.8rem 0; border-radius:.75rem}
+#connection:empty {margin:0}

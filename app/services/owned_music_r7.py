@@ -7,6 +7,7 @@ import threading
 import time
 
 from .vp3_reader_r7 import Album, integer, require
+from .owned_controls_r7 import Controls
 
 
 class Speaker:
@@ -16,9 +17,13 @@ class Speaker:
         self.backend = _sounddevice()
         self.device = config().output_device
         self.route = self._route()
+        # Pass the resolved output explicitly. A default-device change
+        # between discovery and open must not redirect private playback.
+        selected = self.route[0] if self.route[0] is not None else self.device
         self.stream = self.backend.RawOutputStream(samplerate=rate, channels=channels,
-                                                    dtype="int16", device=self.device, blocksize=0)
+                                                    dtype="int16", device=selected, blocksize=0)
         try:
+            require(self._route() == self.route, "output_changed")
             self.stream.start()
         except Exception:
             self.stream.close()
@@ -152,6 +157,8 @@ class Player:
     """Use-once session. This process owns progress, including during a page refresh."""
     def __init__(self, output=Speaker):
         self.output = output
+        self.controls = Controls()
+        self.output_route = None
         self.lock = _FrameLock()
         self._ahead = _Ahead()
         self._consumer = threading.Lock()
@@ -169,6 +176,8 @@ class Player:
     def install(self, album: Album, expected):
         with self.lock:
             require(expected == self.ticket and not self.album, "close_first")
+            self.controls.revoke()
+            self.output_route = None
             self.epoch += 1
             self.album = album
             self.index = self.underruns = 0
@@ -195,10 +204,13 @@ class Player:
             except Exception:
                 self.playing = False
                 self.reason = "output_uncertain"
+                self.controls.revoke()
                 raise
 
     def close(self):
         with self.lock:
+            self.controls.revoke()
+            self.output_route = None
             self.playing = self.repeat = False
             try:
                 self._drain()
@@ -207,6 +219,8 @@ class Player:
                 album, self.album = self.album, None
                 self.positions.clear()
                 self.ticket = ""
+                self.index = self.underruns = 0
+                self.reason = None
                 # A failing temporary-file close must never leave a usable
                 # listener ticket, active album or previous playhead behind.
                 if album:
@@ -222,6 +236,7 @@ class Player:
 
     def hold(self, source):
         with self.lock:
+            self.controls.revoke()
             self.holds.add(source)
             self._drain()
 
@@ -242,7 +257,9 @@ class Player:
                         reason=self.reason or ("microphone" if self.holds else None),
                         track=self.index, sample=self.sample, rate=a.detail[0], length=a.samples, requested=self.playing,
                         ticket=self.ticket, epoch=self.epoch, repeat=self.repeat, underruns=self.underruns,
-                        incomplete=bool(self.album.damaged), use_once=True)
+                        incomplete=bool(self.album.damaged), use_once=True,
+                        controller=self.controls.active(),
+                        can_allow=bool(self.playing and self.sink and not self.reason and not self.holds))
 
     def act(self, token, action, value=None, *, epoch=None):
         with self.lock:
@@ -264,6 +281,10 @@ class Player:
                 if action == "seek":
                     integer(value, 0, a.samples-1)
                 self._drain()
+                if self.reason == "output_uncertain":
+                    # The controller was withdrawn on loss of output. Only
+                    # a fresh local position choice may accept a new route.
+                    self.output_route = None
                 self.index = target
                 if action == "seek":
                     self.positions[self._key()] = value
@@ -312,6 +333,7 @@ class Player:
         # Never replay an uncertain write. Mark the fault before releasing
         # the frame lock to another listener or selection.
         self.playing = False
+        self.controls.revoke()
         self._discard()
         self.reason = "output_uncertain"
         self.epoch += 1
@@ -330,6 +352,10 @@ class Player:
             data = (np.frombuffer(data, dtype="<i2")//5).astype("<i2").tobytes()
         if not self.sink:
             self.sink = self.output(*a.detail[:2])
+            route = getattr(self.sink, "route", None)
+            if self.output_route is not None:
+                require(route == self.output_route, "output_changed")
+            self.output_route = route
         if self.sink.write(data):
             self.underruns += 1
         self.positions[self._key()] = self.sample+len(data)//(a.detail[1]*2)
@@ -343,6 +369,7 @@ class Player:
                 nxt = self.index if self.repeat else self.index+1
                 b = self.album.audio(nxt)
                 if b.name in self.album.damaged:
+                    self.controls.revoke()
                     self.playing = False
                     self.reason = "damaged_track"
                     self._drain()
@@ -359,8 +386,11 @@ class Player:
                 if not self.playing:
                     self.thread = None
                     return
-            wrote = self.pump()
-            time.sleep(0 if wrote else 0.02)
+            # Blocking output already paces every frame. The FIFO lock
+            # grants a waiting control the next turn without a second
+            # scheduler yield after each successful write.
+            if not self.pump():
+                time.sleep(0.02)
 
 
 player = Player()

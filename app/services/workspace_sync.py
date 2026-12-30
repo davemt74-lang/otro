@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .private_media_policy import private_media_path
+from .private_media_policy import private_media_path, private_record
 from . import verified_transfer_r7 as transfers
 from .workspace_sync_fields_r7 import CLOUD_FIELDS, HOME_FIELDS, KNOWLEDGE_KINDS, NESTED_FIELDS
 
@@ -226,6 +226,9 @@ def _home_records(connection,dataset,authority):
             predicate+=f" AND conversation_id IN ({owners}) AND source_app_key='owner' AND role IN ('user','assistant')"
         if table=='knowledge_items':
             predicate+=f' AND kind IN {KNOWLEDGE_KINDS}'
+            # Inspect the local references solely as a veto. Never project them.
+            if 'metadata_json' in columns:
+                selected+=',metadata_json'
             # Authorize by identifier before selecting any title or document content.
             candidates=[dict(row) for row in connection.execute(f'SELECT id,kind FROM knowledge_items WHERE {predicate}')]
             allowed_items={item['id'] for item in knowledge_collection_policy.filter_items_for_app(authority['app_id'],candidates)}
@@ -243,6 +246,11 @@ def _home_records(connection,dataset,authority):
             if table=='knowledge_collection_items' and (row['knowledge_item_id'] not in allowed_items or row['collection_id'] not in allowed_collections):
                 continue
             data=dict(row)
+            if table in ('knowledge_items','knowledge_collections'):
+                if private_record(data):
+                    (allowed_items if table=='knowledge_items' else allowed_collections).discard(data['id'])
+                    continue
+                data.pop('metadata_json',None)
             yield table,data.get('id'),data
 
 
@@ -271,6 +279,7 @@ def local_snapshot(dataset: str) -> dict:
                 for receipt in source.receipts():
                     data=_project_home(dataset,table,receipt['data'])
                     records.append({'table':table,'source_id':receipt['source_id'],'data':data})
+    records=[row for row in records if not private_record(row)]
     records.sort(key=lambda row:(row['table'],row['source_id']))
     body=json.dumps({'contract':CONTRACT,'source':'homeserver','dataset':dataset,'records':records},ensure_ascii=False,sort_keys=True,separators=(',',':')).encode('utf-8')
     if len(body)>MAX_BYTES:
@@ -327,6 +336,8 @@ def _validate_snapshot(raw: bytes, dataset: str, revision: str) -> dict:
                 or not isinstance(row.get('data'),dict) or row['data'].keys()-set(tables[row['table']])
                 or ('record_revision' in row and not re.fullmatch('[0-9a-f]{64}',str(row['record_revision'])))):
             raise WorkspaceSyncError('Unapproved workspace record.')
+        if private_record(row):
+            raise WorkspaceSyncError('Invalid workspace record.')
         key=row['table']+':'+row['source_id']
         if key in seen:
             raise WorkspaceSyncError('Duplicate workspace record.')
@@ -344,7 +355,7 @@ def _validate_snapshot(raw: bytes, dataset: str, revision: str) -> dict:
         fields={'asset_id','record_key','field','name','path','sha256','size_bytes','modified_at'}
         if (not isinstance(asset,dict) or asset.keys()-fields or any(isinstance(v,(list,dict)) for v in asset.values())
                 or asset.get('record_key') not in seen or not isinstance(asset.get('name'),str)
-                or private_media_path(asset['name']) or not isinstance(asset.get('field'),str)
+                or private_record(asset) or not isinstance(asset.get('field'),str)
                 or not re.fullmatch('[0-9a-f]{64}',str(asset.get('asset_id'))) or not re.fullmatch('[0-9a-f]{64}',str(asset.get('sha256')))
                 or type(asset.get('size_bytes')) is not int or not 0<=asset['size_bytes']<=4*1024**3):
             raise WorkspaceSyncError('Invalid workspace file.')

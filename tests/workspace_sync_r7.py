@@ -55,6 +55,12 @@ with tempfile.TemporaryDirectory(prefix='r7-workspace-') as folder:
         c.execute('INSERT INTO contacts(display_name,local_only) VALUES(?,1)', (sentinel,))
         c.execute("INSERT INTO knowledge_items(title,content,metadata_json) VALUES('Public document','published',?)",
                   (json.dumps({'future': sentinel}),))
+        c.execute('INSERT INTO knowledge_items(title,content,metadata_json) VALUES(?,?,?)',
+                  (sentinel,'ordinary',json.dumps({'assets':[{'original_name':'dispatch.private'}]})))
+        for title, content in (('copy.VP3U.mp3',sentinel), ('private-r7/receipt.dat',sentinel),
+                               ('backup%252Evp3b',sentinel), (sentinel,'VP3B_data'),
+                               (sentinel,json.dumps({'listenerSecret':sentinel}))):
+            c.execute('INSERT INTO knowledge_items(title,content) VALUES(?,?)', (title, content))
         for kind in ('receipt', 'grant', 'transcript', 'face', 'future_kind'):
             c.execute('INSERT INTO knowledge_items(title,kind,content) VALUES(?,?,?)', (sentinel, kind, sentinel))
         for key, title in (('local', sentinel), ('meeting', 'Meeting'), ('visible', 'Public conversation')):
@@ -143,6 +149,9 @@ with tempfile.TemporaryDirectory(prefix='r7-workspace-') as folder:
     sync.apply_snapshot(peer, 'contacts', legacy, digest(legacy))
     for bad in ({'table': 'future', 'data': {'name': sentinel}},
                 {'table': 'crm_contacts', 'data': {'future': sentinel}},
+                {'table': 'crm_contacts', 'data': {'name': 'copy.VP3U.mp3'}},
+                {'table': 'crm_contacts', 'data': {'name': 'private-r7/receipt.dat'}},
+                {'table': 'crm_contacts', 'data': {'name': 'VP3B_recovery'}},
                 {'table': 'crm_contacts', 'data': {'name': {'nested': sentinel}}},
                 {'table': 'crm_contacts', 'data': {}, 'future': sentinel},
                 {'table': 'knowledge_items', 'data': {'title': sentinel}}):
@@ -156,4 +165,11 @@ with tempfile.TemporaryDirectory(prefix='r7-workspace-') as folder:
         for store in (c, backup):
             assert store.execute('SELECT body_json FROM workspace_sync_snapshots').fetchone()[0] == legacy.decode()
             assert sentinel not in str([tuple(row) for row in store.execute('SELECT * FROM workspace_sync_delivery')])
+    # Restored and resumed staging files are inspected before trusting their digest.
+    local = Path(folder) / 'innocent.wav'
+    for value in (b'VP3M', b'VP3B', b'VP3P', b'VP3U', b'VP3L', b'VP3T', b'\x84\x65trust', b'a'*43):
+        local.write_bytes(value)
+        assert not sync.transfers.verified(local, digest(value), len(value))
+    local.write_bytes(b'RIFF')
+    assert sync.transfers.verified(local, digest(b'RIFF'), 4)
     print('PASS R7 workspace allowlists, opt-out, nested metadata, correction mid-transfer, stale restore, lost receipt and backup inspection')

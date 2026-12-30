@@ -175,6 +175,29 @@ def issue(rate=44100, channels=2, variable=False, seconds=17, *, states=(), edit
 
 
 class ReaderTest(unittest.TestCase):
+    def test_video_is_transcript_only_with_bounded_captions(self):
+        from app.owned_music_api_r7 import _tab
+        key = new_id()
+        def add(body, children, storage, parts, extensions):
+            raw = b"opaque optional content"
+            detail = [1920, 1080, 1000, "Stage", [[10, 900, "Lights"]]]
+            body[8].append([key, "mp4", len(raw), digest(raw), detail])
+            storage.append([key, 0, len(raw), [digest(raw)]])
+            parts.append(raw)
+            body[7].append(["video", "Behind the scenes", "en", key])
+        book = issue(seconds=1, prepare=add).open()
+        self.assertEqual(_tab(book, 0, 0, 0), dict(video_description="Stage", transcript=["Lights"]))
+        self.assertRaises(ValueError, book._small, book.assets[key])
+        def overlap(body, *_):
+            body[8][-1][-1][-1].append([899, 901, "Overlap"])
+        self.assertRaises(ValueError, issue(seconds=1, prepare=add, edit=overlap).open)
+        def bad_hash(body, *_):
+            body[8][-1][3] = bytes(32)
+        broken = issue(seconds=1, prepare=add, edit=bad_hash).open()
+        self.assertEqual(broken.damaged, {key})
+        self.assertRaises(ValueError, _tab, broken, 0, 0, 0)
+        self.assertTrue(next(broken.pcm(0)))
+
     def test_undecodable_signed_frame_stops_both_occurrences(self):
         def corrupt(body, children, storage, parts, extensions):
             # Headers and reservoir are intact, but the side info is malformed.
@@ -788,6 +811,164 @@ class OutputTest(unittest.TestCase):
                     self.assertNotIn(f.password.decode(), str(result.json()))
                     self.assertEqual(c.post(url, headers=headers, json=dict(ticket=token, action="close",
                                                                                   epoch=result.json()["epoch"], value=None)).json()["state"], "empty")
+
+
+class TransportTest(unittest.TestCase):
+    def setUp(self):
+        from app.services.owned_music_r7 import Player
+        from app.services.owned_controls_r7 import Controls
+        self.writes = []
+        self.route = "earpiece"
+        self.now = 0
+        class Output:
+            def __init__(sink, *args):
+                sink.route = self.route
+            def write(sink, data):
+                self.writes.append((sink.route, len(data)))
+                return False
+            def close(sink):
+                pass
+        self.player = Player(Output)
+        self.addCleanup(self.player.close)
+        self.ctrl = Controls(clock=lambda: self.now)
+        self.player.controls = self.ctrl
+        self.token = self.player.install(issue(seconds=2).open(), "")["ticket"]
+        with self.assertRaisesRegex(ValueError, "start_locally"):
+            self.ctrl.approve(self.player)
+        self.player.playing = True
+        self.assertTrue(self.player.pump())
+        self.session = self.ctrl.approve(self.player)
+
+    def send(self, seq, action, **extra):
+        with self.player.lock:
+            command = {"v": 1, "session": self.session, "seq": seq, "action": action}
+            return self.ctrl.dispatch(self.player, command | extra)
+
+    def test_scoped_transport_and_listener_isolation(self):
+        for action in ("unlock", "claim", "tab", "export", "remove", "volume", "reset", "repeat", "close"):
+            self.assertRaises(ValueError, self.send, 1, action)
+        for extra in ({"session": "other"}, {"v": 2}, {"v": True}, {"ticket": self.token}, {"keys": []}):
+            self.assertRaises(ValueError, self.send, 1, "pause", **extra)
+        self.assertRaises(ValueError, self.send, True, "pause")
+        self.assertRaises(ValueError, self.send, 2, "pause")
+        state = self.send(1, "pause")
+        self.assertEqual(state, {"v": 1, "seq": 1, "playing": False})
+        self.assertRaises(ValueError, self.send, 1, "next")
+        self.assertRaises(ValueError, self.send, 2, "seek", ms=999000)
+        self.send(2, "seek", ms=250)
+        self.assertEqual(self.player.sample, 11025)
+        self.send(3, "next")
+        self.assertEqual((self.player.index, self.player.sample), (1, 0))
+        self.send(4, "previous")
+        self.assertEqual((self.player.index, self.player.sample), (0, 11025))
+        self.send(5, "select", index=1)
+        self.assertEqual(self.player.index, 1)
+        self.assertTrue(self.send(6, "play")["playing"])
+        self.player.act(self.token, "close")
+        fresh = self.player.install(issue(seconds=1).open(), "")
+        self.assertNotEqual(fresh["ticket"], self.token)
+        self.assertEqual(fresh["sample"], 0)
+        self.assertFalse(self.player.positions)
+        self.assertRaises(ValueError, self.send, 7, "status")
+        self.assertFalse(self.ctrl.active())
+
+    def test_monotonic_expiry_and_disconnect_leave_local_music_running(self):
+        for seq in range(1, 120):
+            self.now = seq*30
+            self.assertTrue(self.send(seq, "status")["playing"])
+        self.now = 3600
+        self.assertRaises(ValueError, self.send, 120, "pause")
+        self.assertTrue(self.player.pump())
+        fresh = self.ctrl.approve(self.player)
+        self.assertNotEqual(fresh, self.session)
+        self.assertRaises(ValueError, self.send, 1, "pause")
+        self.session = fresh
+        self.now += 60
+        self.assertRaises(ValueError, self.send, 1, "pause")
+        self.assertTrue(self.player.pump())
+        self.session = self.ctrl.approve(self.player)
+        self.player.hold("microphone")
+        self.player.release("microphone")
+        self.assertRaises(ValueError, self.send, 1, "pause")
+        self.assertTrue(self.player.pump())
+
+    def test_boundaries_and_invalid_controller_clock(self):
+        self.assertTrue(self.send(1, "previous")["playing"])
+        self.assertEqual(self.player.index, 0)
+        self.assertRaises(ValueError, self.send, 2, "select", index=2)
+        self.now = -1
+        self.assertRaises(ValueError, self.send, 2, "pause")
+        self.assertTrue(self.player.pump())
+        self.now = float("nan")
+        self.assertRaises(ValueError, self.ctrl.approve, self.player)
+        self.assertTrue(self.player.pump())
+
+    def test_pause_then_output_change_requires_local_choice(self):
+        self.send(1, "pause")
+        self.route = "room"
+        self.player.playing = True
+        self.assertFalse(self.player.pump())
+        self.assertEqual(self.player.reason, "output_uncertain")
+        self.assertEqual([w[0] for w in self.writes], ["earpiece"])
+        self.assertRaises(ValueError, self.send, 2, "seek", ms=0)
+        self.player.act(self.token, "seek", 0)
+        self.player.playing = True
+        self.assertTrue(self.player.pump())
+        self.assertEqual(self.writes[-1][0], "room")
+
+    def test_default_output_change_during_open_never_starts_stream(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from app.services import device_audio
+        from app.services.owned_music_r7 import Speaker
+        backend = Mock()
+        backend.query_devices.side_effect = [{"index": 12}, {"index": 13}]
+        with patch.object(device_audio, "config", return_value=SimpleNamespace(output_device=None)), \
+             patch.object(device_audio, "_sounddevice", return_value=backend):
+            self.assertRaisesRegex(ValueError, "output_changed", Speaker, 44100, 2)
+        self.assertEqual(backend.RawOutputStream.call_args.kwargs["device"], 12)
+        backend.RawOutputStream.return_value.close.assert_called_once()
+        backend.RawOutputStream.return_value.start.assert_not_called()
+
+    def test_optional_declarations_and_unknown_dependencies(self):
+        from app.services.owned_controls_r7 import negotiate
+        peer = dict(v=1, format="VP3M 1.0", requires=["session-only"], unknown=True)
+        negotiate(peer)
+        for extra in (dict(v=2), dict(format="1"), dict(requires=["wallet"]), dict(requires=None)):
+            self.assertRaises(ValueError, negotiate, peer | extra)
+
+    def test_control_endpoint_has_no_owner_commands(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from starlette.requests import Request
+        from types import SimpleNamespace
+        from app import owned_music_api_r7 as api
+        import json
+        app = FastAPI()
+        app.include_router(api.router)
+        origin = f"http://127.0.0.1:{api.settings.port}"
+        url = "/api/v1/control/owned-music-r7/transport"
+        headers = {"Origin": origin, "X-VP3-Local": "owned-music-r7", "Content-Type": "application/json"}
+        fake = SimpleNamespace(owner_session_matches=lambda s: s == "owner")
+        command = dict(v=1, session=self.session, seq=1, action="pause")
+        with patch.object(api, "player", self.player), patch.dict(sys.modules, {"app.security": fake}), \
+             patch.object(Request, "client", SimpleNamespace(host="127.0.0.1")), \
+             TestClient(app, base_url=origin, headers=headers) as c:
+            self.assertEqual(c.post(url, json=command).status_code, 403)
+            c.cookies.set("homeserver_owner", "owner")
+            caps = c.post(url.removesuffix("/transport"), json={"action": "capabilities"}).json()
+            self.assertEqual((caps["v"], caps["maxControlBytes"], caps["max_session_seconds"]), (1, 16384, 3600))
+            self.assertFalse(caps["persistent_grant"] or caps["protected_key_store"] or caps["local_unlock"])
+            self.assertNotIn("close", caps["actions"])
+            self.assertEqual(c.post(url, json=command, headers={"Origin": "https://other.invalid"}).status_code, 403)
+            for raw in (json.dumps(command | {"action": "close"}), json.dumps(command | {"keys": "never"}),
+                        '{"v":1,'+json.dumps(command)[1:], json.dumps(command).ljust(16385)):
+                self.assertEqual(c.post(url, content=raw).json(), {"error": "unavailable"})
+            self.assertTrue(self.player.playing)
+            result = c.post(url, content=json.dumps(command).ljust(16384))
+            self.assertFalse(result.json()["playing"])
+            self.assertEqual(c.post(url, json=command).status_code, 409)
+            self.assertNotIn(self.token, result.text)
 
 
 if __name__ == "__main__":
