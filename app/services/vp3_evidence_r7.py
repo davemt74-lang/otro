@@ -189,7 +189,9 @@ def resolve(book, trust, header, private, corrections, edition, origins, finding
             original = book._small(book.assets[asset])
             latest, summary = _latest(book, trust, edition, statement, original, keys,
                                        history.get(statement, ()), names)
-            gap |= summary["state"] in ("pending", "fork", "disputed")
+            # A signed dispute is a complete decision. Its credit is withheld
+            # above even though the verified chain has no missing steps.
+            gap |= summary["state"] in ("pending", "fork")
             for occurrence in keys[tuple(original[2][4:7])][5]:
                 book.history.setdefault(occurrence, []).append(summary)
                 if latest:

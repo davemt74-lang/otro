@@ -51,12 +51,16 @@ def _authorized(request, kind):
 def _describe(a, track):
     current = a.tracks[integer(track, 0, len(a.tracks)-1)]
     tabs = a.tabs+current[8]
+    history = a.history.get(current[0], [])
+    # The owner UI warns about withheld statements, including a signed
+    # dispute on this track even when the sequence itself is complete.
+    withheld = a.evidence_gap or any(row["state"] == "disputed" for row in history)
     return dict(title=a.release[0], artist=a.release[1], approved=a.approved,
                 edition=a.release[2], released=a.release[3], language=a.release[4], explicit=bool(a.release[5]),
                 tracks=[dict(title=t[5], enabled=t[7] not in a.damaged) for t in a.tracks],
                 custom=a.release[8], tabs=[row[1] for row in tabs],
-                evidence=a.evidence.get(current[0], []), gap=a.evidence_gap,
-                history=a.history.get(current[0], []), recovery=getattr(a, "recovery_mode", None),
+                evidence=a.evidence.get(current[0], []), gap=withheld,
+                history=history, recovery=getattr(a, "recovery_mode", None),
                 generation=getattr(a, "signed_generation", None),
                 cover=a.release[6] is not None and a.release[6] not in a.damaged,
                 description=a.release[7] is not None and a.release[7] not in a.damaged)

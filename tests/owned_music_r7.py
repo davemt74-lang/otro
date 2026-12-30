@@ -323,6 +323,18 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(digest(f.media), sold)
             self.assertEqual(next(damaged.pcm(0)), next(album.pcm(0)))
 
+    def test_complete_dispute_withholds_credit_without_a_chain_gap(self):
+        from app.owned_music_api_r7 import _describe
+        album = issue(seconds=1, states=("disputed",)).open()
+        self.assertFalse(album.evidence_gap or album.history_invalid or album.damaged)
+        for position in range(len(album.tracks)):
+            view = _describe(album, position)
+            self.assertEqual(view["evidence"], [])
+            self.assertEqual(view["history"][0]["state"], "disputed")
+            self.assertEqual(view["history"][0]["serial"], 1)
+            self.assertTrue(view["gap"])
+            self.assertTrue(next(album.pcm(position)))
+
     def test_signed_findings_need_supported_scope_and_method(self):
         for index, value in ((15, "2.0"), (14, "Human performance verified"), (12, "voice"),
                              (11, "captured"), (11, "matched")):
