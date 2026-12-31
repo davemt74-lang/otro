@@ -3,6 +3,7 @@ name: VP3 OS Hardware Experience v1.3
 on:
   pull_request:
     paths:
+      - 'scripts/prepare_recovery_python.py'
       - "app/services/vp3_os.py"
       - "app/services/hardware_adapters.py"
       - "app/services/hardware_experience.py"
@@ -36,6 +37,7 @@ on:
     branches:
       - main
     paths:
+      - 'scripts/prepare_recovery_python.py'
       - "app/services/vp3_os.py"
       - "app/services/hardware_adapters.py"
       - "app/services/hardware_experience.py"
@@ -91,8 +93,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Stage verified SQLite for restore tests
+        run: python scripts/prepare_recovery_python.py
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt
       - name: Compile v1.3 hardware experience
         run: >-
           python -m py_compile
