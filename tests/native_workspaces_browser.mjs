@@ -26,7 +26,21 @@ with db() as c:
  c.execute('UPDATE workspace_sync_settings SET enabled=0,peer_id=?,session_hash=? WHERE id=1',(peer,hashlib.sha256(('a'*64).encode()).hexdigest()))
  c.execute("INSERT INTO contacts(display_name,notes) VALUES('Local contact','Local original')")
 for dataset,table,count in [('contacts','crm_contacts',501),('knowledge','knowledge_items',251),('calendar','user_calendar_events',75),('crm','crm_leads',1),('products','agent_commerce_products_v800',1),('transcriptions','artist_transcript_sessions_v172',1),('meetings','video_meetings',1),('schedules','agent_scheduling_schedules',1)]:
- rows=[{'table':table,'source_id':str(i),'record_revision':'1'*64,'data':{'title':dataset+' item '+str(i),'name':dataset+' item '+str(i),'knowledge_scope':'personal','status':'active','timezone':'UTC','start_at_utc':'2026-10-10 10:00:00','end_at_utc':'2026-10-10 11:00:00','all_day':0,'content_text':('Full Unicode 中文 evidence '*10000+' tailneedle <img src=x onerror=alert(1)>') if dataset=='knowledge' and i in (1,251) else 'Complete source data','email':'cloud'+str(i)+'@example.invalid'}} for i in range(1,count+1)]
+ rows=[]
+ for i in range(1,count+1):
+  title=f'{dataset} item {i}'
+  if dataset=='contacts':
+   data={'name':title,'display_name':title,'status':'active','email':f'cloud{i}@example.invalid'}
+  elif dataset=='knowledge':
+   content=('Full Unicode 中文 evidence '*10000+' tailneedle <img src=x onerror=alert(1)>') if i in (1,251) else 'Complete source data'
+   data={'title':title,'knowledge_scope':'personal','content_text':content}
+  elif dataset=='calendar':
+   data={'title':title,'status':'active','timezone':'UTC','start_at_utc':'2026-10-10 10:00:00','end_at_utc':'2026-10-10 11:00:00','all_day':0}
+  elif dataset=='schedules':
+   data={'name':title,'timezone':'UTC','is_active':1}
+  else:
+   data={'title':title}
+  rows.append({'table':table,'source_id':str(i),'record_revision':'1'*64,'data':data})
  raw=json.dumps({'contract':sync.CONTRACT,'source':'cloud','dataset':dataset,'records':rows,'files':[]},ensure_ascii=False).encode()
  sync.apply_snapshot(peer,dataset,raw,hashlib.sha256(raw).hexdigest())
 from app.services import approvals
