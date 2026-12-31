@@ -1119,8 +1119,8 @@ jobs:
           if ($browserTest.ExitCode -ne 0 -or -not (Test-Path $browserReport)) { throw 'Installed managed browser failed startup' }
           $certification = Get-Content $browserReport -Raw | ConvertFrom-Json
           if (-not $certification.ok -or -not $certification.managed_browser) { throw 'Installed browser not certified' }
-          $env:HOMESERVER_DATA_DIR = Join-Path $env:RUNNER_TEMP 'homeserver-installed-launch'
-          Remove-Item -Recurse -Force $env:HOMESERVER_DATA_DIR -ErrorAction SilentlyContinue
+          # Start from the upgraded data directory. R7 refuses a second root once the first is populated.
+          $env:HOMESERVER_DATA_DIR = $privateDir
           $installed = Start-Process -FilePath $installedExe -ArgumentList '--headless' -PassThru
           $installedHealthy = $false
           try {
@@ -1140,6 +1140,9 @@ jobs:
               }
             }
             if (-not $installedHealthy) { throw 'Installed HomeServer.exe did not launch successfully from the Inno Setup installation directory' }
+            if ((Get-Content -LiteralPath (Join-Path $privateDir 'upgrade-sentinel.txt') -Raw -ErrorAction Stop).Trim() -ne 'preserve-me' -or -not (Test-Path -LiteralPath (Join-Path $privateDir 'homeserver.db') -PathType Leaf)) {
+              throw 'Installed launch did not preserve and initialize the upgraded data directory'
+            }
           } finally {
             $installed.Refresh()
             if (-not $installed.HasExited) { & taskkill.exe /PID $installed.Id /T /F | Out-Null }
