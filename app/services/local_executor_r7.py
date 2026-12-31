@@ -49,6 +49,9 @@ def _tag(client, name, path):
     require(len(hits)==1)
     item=hits[0]
     require(local(item) and item.get("name",name)==name and item.get("model",name)==name)
+    capabilities=item.get("capabilities")
+    if path=="/api/tags" and capabilities is not None:
+        require(isinstance(capabilities,list) and "completion" in capabilities)
     digest=item.get("digest")
     require(type(digest) is str and re.fullmatch(r"(?:sha256:)?[a-f0-9]{64}",digest))
     require(type(item.get("size")) is int and item["size"]>0)
@@ -60,7 +63,7 @@ def _show(client, model):
     details=data.get("details")
     caps=data.get("capabilities")
     require(local(details) and details.get("format")=="gguf" and isinstance(caps,list)
-            and "completion" in caps and data.get("model_info"))
+            and "completion" in caps and isinstance(data.get("model_info"),dict) and data["model_info"])
     return "tools" in caps
 
 
@@ -99,7 +102,7 @@ class Route:
     use_default: bool
 
     @classmethod
-    def resolve(cls, request):
+    def resolve(cls, request, *, expected_url=None):
         require(type(request) is dict and set(request)=={"provider","model"} and request["provider"]=="ollama")
         provider=providers.get_ollama()
         require(provider.get("enabled") is True)
@@ -107,13 +110,16 @@ class Route:
         model=provider.get("model") if default else request["model"]
         require(name_ok(model))
         url=providers.normalize_loopback_url(provider["base_url"])
+        # A selected turn must not probe a different endpoint after settings change.
+        require(expected_url is None or url==expected_url)
         with _client(url) as c:
             digest=_tag(c,model,"/api/tags")
             tools=_show(c,model)
         return cls(model,url,digest,tools,default)
 
     def current(self):
-        require(self==self.resolve({"provider":"ollama","model":None if self.use_default else self.model}))
+        require(self==self.resolve({"provider":"ollama","model":None if self.use_default else self.model},
+                                   expected_url=self.url))
 
     def generate(self,messages,tools=None,cancellation_token=None):
         self.current()

@@ -75,6 +75,8 @@ def chat(
     knowledge_scope_off_r6: bool = False,
     chat_model_v1: str | None = None,
 ) -> dict[str, Any]:
+    if chat_model_v1 is not None and (source_app_key != "app:vp3" or cloud_allowed is not False):
+        raise brain.BrainError("Model selection requires private VP3 Agent Chat.", 403)
     text = str(message or "").strip()
     if not text:
         raise brain.BrainError("Message is required.")

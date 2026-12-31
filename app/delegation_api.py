@@ -25,7 +25,7 @@ class DelegatedMessage(BaseModel):
 
 
 class DelegationRequest(BaseModel):
-    chat_model_v1: str | None = Field(default=None, min_length=1, max_length=160)
+    chat_model_v1: str | None = Field(default=None, min_length=1, max_length=160, strict=True)
     message: str = Field(min_length=1, max_length=32000)
     conversation_id: str | None = Field(default=None, max_length=64)
     agent_id: int | None = Field(default=None, ge=1)
@@ -88,6 +88,8 @@ def _workflow_http_error(exc: Exception) -> HTTPException:
 
 
 def _delegate(payload: DelegationRequest, identity: dict) -> dict:
+    if payload.chat_model_v1 is not None and (identity.get("app_key") != "vp3" or payload.cloud_allowed is not False):
+        raise HTTPException(status_code=403, detail="Model selection requires private VP3 Agent Chat.")
     if payload.delegation is None:
         raise HTTPException(status_code=422, detail="Delegation metadata is required.")
     external_id = str(payload.external_conversation_id or "").strip()
