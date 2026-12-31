@@ -35,7 +35,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: davemt74-lang/software
-          ref: 4329f31b20bc11bdfe01ade7c90b8750f11be65e
+          # R7 exports use matching field allowlists on both peers.
+          ref: 72ff9dc4999b30ee5978f75e215b0d983e799a78
           path: _certification/cloud
       - uses: shivammathur/setup-php@v2
         with:
