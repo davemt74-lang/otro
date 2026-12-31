@@ -95,10 +95,14 @@ with tempfile.TemporaryDirectory(prefix="vp3-os-v020-") as data_dir:
     os.environ["VP3_OS_HARDWARE_REVISION"] = "node-devkit-a"
     os.environ["VP3_OS_HARDWARE_ADAPTER"] = "disabled"
 
+    from app.database import initialize_database  # noqa: E402
     from app.runtime import app  # noqa: E402
     from app.security import OWNER_CONTROL_TOKEN  # noqa: E402
     from app.services import hardware_adapters, vp3_os  # noqa: E402
     from app.services.tasks import scheduler  # noqa: E402
+
+    # The pre-start placement check reads inference settings from the disposable database.
+    initialize_database()
 
     # Protocol parser rejects state before a successful hello.
     isolated = hardware_adapters.HardwareAdapterManager()
