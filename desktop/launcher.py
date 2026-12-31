@@ -17,12 +17,65 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from desktop.bootstrap import ensure_loopback_proxy_bypass, prepare_data_directory  # noqa: E402
+from desktop.bootstrap import (  # noqa: E402
+    InventoryError, confirm_data_directory, ensure_loopback_proxy_bypass, prepare_data_directory, record_started,
+)
 
 # HomeServer's API is loopback-only. Ambient machine/user proxy settings must
 # never intercept its own health checks or permission-enforced local dispatch.
 ensure_loopback_proxy_bypass()
-BOOTSTRAP_STATE = prepare_data_directory()
+
+
+def _show_launch_error(message: str) -> None:
+    if os.name == "nt" and "--headless" not in sys.argv and "--background" not in sys.argv:
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(0, message, "HomeServer", 0x10)
+            return
+        except Exception:
+            pass
+    print(message, file=sys.stderr)
+
+
+BOOTSTRAP_STATE = None
+SUPERVISED_ATTEMPT = None
+if __name__ == "__main__":
+    if sys.argv[1:] in (["--supervise"], ["--background"]):
+        from desktop.single_instance import SingleInstance
+        if SingleInstance.existing_supervisor(os.environ.get("HOMESERVER_DATA_DIR", "")):
+            from desktop.supervision import BUSY
+            raise SystemExit(BUSY)
+    if "--supervise" in sys.argv or "--supervised-worker" in sys.argv:
+        from desktop import supervision
+        try:
+            if sys.argv[1:] == ["--supervise"]:
+                code = supervision.supervise()
+                if code == supervision.LOCKED:
+                    print(supervision.UNLOCK, file=sys.stderr)
+                raise SystemExit(code)
+            if sys.argv[1:] != ["--supervised-worker", "--headless"]:
+                raise SystemExit(supervision.BLOCKED)
+            SUPERVISED_ATTEMPT = os.environ.pop(supervision.TICKET, "")
+            if not SUPERVISED_ATTEMPT:
+                raise SystemExit(supervision.BLOCKED)
+            BOOTSTRAP_STATE = prepare_data_directory(allow_new=False)
+            supervision.check_attempt(BOOTSTRAP_STATE, SUPERVISED_ATTEMPT)
+        except supervision.OwnerLocked:
+            raise SystemExit(supervision.LOCKED)
+        except (OSError, InventoryError, ValueError):
+            raise SystemExit(supervision.BLOCKED)
+    if "--inventory" in sys.argv:
+        from desktop.inventory import main as inventory_main
+        raise SystemExit(inventory_main(sys.argv[sys.argv.index("--inventory") + 1:]))
+    if not SUPERVISED_ATTEMPT and "--browser-self-test" not in sys.argv:
+        try:
+            BOOTSTRAP_STATE = prepare_data_directory(
+                allow_new=not any(arg in sys.argv for arg in ("--restart-child", "--replace-running", "--background"))
+            )
+        except (InventoryError, OSError) as exc:
+            reason = str(exc) if isinstance(exc, InventoryError) else type(exc).__name__
+            _show_launch_error(f"HomeServer startup stopped before opening the database. {reason}")
+            raise SystemExit(25) from exc
 
 import json  # noqa: E402
 import subprocess  # noqa: E402
@@ -33,15 +86,12 @@ import urllib.request  # noqa: E402
 import http.cookiejar  # noqa: E402
 import webbrowser  # noqa: E402
 
-import pystray  # noqa: E402
 import uvicorn  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
 from app.config import settings  # noqa: E402
-from app.security import OWNER_CONTROL_TOKEN  # noqa: E402
 from app.services import backups  # noqa: E402
 from app.services.runtime_build import runtime_build_id  # noqa: E402
-from app.services.remote_bridge import RemoteBridgeWorker  # noqa: E402
 from app.services.restore_runtime import apply_pending_restore_for_startup  # noqa: E402
 from app.services.runtime_control import register_runtime_handler  # noqa: E402
 from app.services.windows_integration import open_folder  # noqa: E402
@@ -78,11 +128,13 @@ def _open(path: str = "/") -> bool:
 
 
 def _authorized_path(next_path: str) -> str:
+    from app.security import OWNER_CONTROL_TOKEN
     next_query = urllib.parse.urlencode({"next": next_path})
     return f"/assets/authorize.html?{next_query}#owner={OWNER_CONTROL_TOKEN}"
 
 
 def _recovery_path() -> str:
+    from app.security import OWNER_CONTROL_TOKEN
     return f"/#owner={OWNER_CONTROL_TOKEN}"
 
 
@@ -116,6 +168,7 @@ def _wait_until_listening(*, require_current_version: bool = True, attempts: int
 
 def _request_existing_shutdown() -> bool:
     """Gracefully stop an older HomeServer that owns this data directory."""
+    from app.security import OWNER_CONTROL_TOKEN
     base = f"http://{settings.host}:{settings.port}"
     cookies = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookies))
@@ -150,40 +203,40 @@ def _request_existing_shutdown() -> bool:
     return False
 
 
-def _show_launch_error(message: str) -> None:
-    if os.name == "nt":
-        try:
-            import ctypes
-            ctypes.windll.user32.MessageBoxW(0, message, "HomeServer", 0x10)
-            return
-        except Exception:
-            pass
-
-
-def _apply_staged_restore_before_server() -> None:
-    try:
-        apply_pending_restore_for_startup()
-    except backups.BackupError:
-        # The restore layer either rolls normal state back or leaves unreadable
-        # live data quarantined/recoverable. Continue into normal preflight so a
-        # restricted recovery server can start instead of restart-looping.
-        pass
-
-
 def _select_runtime_app():
+    stage = "restore safety check"
     try:
+        # Resolve both an interrupted restore and a pending request *before*
+        # schema migration, index writes, service imports or any background work.
+        if not SUPERVISED_ATTEMPT:
+            apply_pending_restore_for_startup()
+        stage = "database runtime initialization"
         from app.database import initialize_database
         from app.services.knowledge import ensure_knowledge_index
 
-        initialize_database()
-        ensure_knowledge_index()
-        from app.runtime import app as runtime_app
+        from app.services.restore_io import writer_lease
+        from app.services.restore_runtime import guard_normal_start
+        with writer_lease():
+            guard_normal_start()
+            if SUPERVISED_ATTEMPT:
+                # The monitored process may only resume a known generation.
+                # ASGI rechecks it before initialization under its lifetime lease.
+                supervision.check_attempt(BOOTSTRAP_STATE, SUPERVISED_ATTEMPT)
+            else:
+                initialize_database()
+                ensure_knowledge_index()
+            from app.runtime import app as runtime_app
 
+            if BOOTSTRAP_STATE and not SUPERVISED_ATTEMPT:
+                record_started(BOOTSTRAP_STATE)
         return runtime_app, False, None
     except Exception as exc:
+        if SUPERVISED_ATTEMPT:
+            raise SystemExit(supervision.LOCKED if isinstance(exc, supervision.OwnerLocked)
+                             else supervision.BLOCKED) from exc
         from app.recovery import build_recovery_app
 
-        reason = f"{type(exc).__name__}: database runtime initialization failed"
+        reason = f"{type(exc).__name__}: {stage} failed"
         return build_recovery_app(reason), True, reason
 
 
@@ -280,7 +333,10 @@ class RuntimeController:
         self.server = uvicorn.Server(self.config)
         self.thread: threading.Thread | None = None
         self.tray: pystray.Icon | None = None
-        self.remote_bridge = None if recovery_mode else RemoteBridgeWorker()
+        self.remote_bridge = None
+        if not recovery_mode:
+            from app.services.remote_bridge import RemoteBridgeWorker
+            self.remote_bridge = RemoteBridgeWorker()
         self.restart_requested = False
         self.shutdown_requested = False
         self.update_requested = False
@@ -332,6 +388,9 @@ class RuntimeController:
             return
 
     def start_watchdog(self) -> None:
+        if self.recovery_mode:
+            # get_settings() opens a writable database and can create a blank file.
+            return
         try:
             from app.services.device_rollout import get_settings
             rollout = get_settings()
@@ -387,9 +446,13 @@ class RuntimeController:
                 pass
 
     def handle_command(self, command: str) -> bool:
+        if SUPERVISED_ATTEMPT and command == "apply_update":
+            return False
         if command not in {"restart", "shutdown", "apply_update"}:
             return False
         with self._command_lock:
+            if SUPERVISED_ATTEMPT and self._stop_scheduled:
+                return self.restart_requested if command == "restart" else self.shutdown_requested
             if command == "restart":
                 self.restart_requested = True
             elif command == "apply_update":
@@ -405,9 +468,20 @@ class RuntimeController:
 
     def run_headless(self) -> None:
         register_runtime_handler(self.handle_command)
-        self.start_remote_bridge()
+        if SUPERVISED_ATTEMPT:
+            from app.main import app
+
+            def before_jobs():
+                supervision.check_attempt(BOOTSTRAP_STATE, SUPERVISED_ATTEMPT, records=True)
+
+            app.state.before_supervised_jobs = before_jobs
+            app.state.start_supervised_bridge = self.start_remote_bridge
+        else:
+            self.start_remote_bridge()
         try:
             self.server.run()
+            if SUPERVISED_ATTEMPT and not self.server.started:
+                raise SystemExit(supervision.BLOCKED)
         finally:
             self.stop_remote_bridge()
             register_runtime_handler(None)
@@ -476,6 +550,7 @@ class RuntimeController:
         threading.Timer(0.6, self.open_control_center).start()
 
     def run_tray(self) -> None:
+        import pystray
         self.start_threaded()
         health = _wait_until_listening()
         if health is None:
@@ -519,7 +594,7 @@ def main() -> None:
         if index+1>=len(sys.argv): raise SystemExit(2)
         certify(sys.argv[index+1])
         return
-    instance = SingleInstance(settings.data_dir)
+    instance = SingleInstance(settings.data_dir, supervised_worker=bool(SUPERVISED_ATTEMPT))
     acquired = instance.acquire()
     if not acquired:
         # Background/headless starts preserve the historical process-contract
@@ -558,7 +633,13 @@ def main() -> None:
     restart_requested = False
     update_requested = False
     try:
-        _apply_staged_restore_before_server()
+        try:
+            if not BOOTSTRAP_STATE or Path(BOOTSTRAP_STATE["data_dir"]) != settings.data_dir:
+                raise InventoryError("HomeServer must run through installation preflight.")
+            confirm_data_directory(BOOTSTRAP_STATE)
+        except (InventoryError, OSError, ValueError) as exc:
+            _show_launch_error("The data location could not be verified. Check the installation and storage.")
+            raise SystemExit(25) from exc
         asgi_app, recovery_mode, _reason = _select_runtime_app()
         controller = RuntimeController(asgi_app, recovery_mode=recovery_mode)
         if "--headless" in sys.argv:
@@ -567,9 +648,23 @@ def main() -> None:
             controller.run_tray()
         restart_requested = controller.restart_requested
         update_requested = controller.update_requested
+        if SUPERVISED_ATTEMPT and (restart_requested or controller.shutdown_requested):
+            try:
+                supervision.record_requested_exit(
+                    SUPERVISED_ATTEMPT, "restart" if restart_requested else "shutdown"
+                )
+            except (InventoryError, OSError, ValueError):
+                raise SystemExit(supervision.BLOCKED)
     finally:
         instance.release()
 
+    if SUPERVISED_ATTEMPT:
+        if update_requested:
+            # The approved executable must stay pinned across all retries.
+            raise SystemExit(supervision.BLOCKED)
+        if restart_requested:
+            raise SystemExit(supervision.RESTART)
+        return
     if update_requested:
         time.sleep(0.15)
         if not spawn_pending_update():

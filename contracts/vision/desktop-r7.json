@@ -1,0 +1,338 @@
+{
+  "contract": "vp3.homeserver.vision-dependencies.v1",
+  "platform": "windows-x64",
+  "execution": "offline-cpu",
+  "source_revision": "69a73d4e70c0daacdb2af9e71cc8e52260868781",
+  "cloud_revision": "789f8521b02fcb1fcca13acf19d0fd134755f291",
+  "options": {
+    "pose": {
+      "groups": [
+        "tasks",
+        "pose"
+      ],
+      "offline_cpu_check": "Run a synthetic pose with both SIMD and fallback WASM."
+    },
+    "face": {
+      "groups": [
+        "tasks",
+        "face",
+        "motion_notices"
+      ],
+      "offline_cpu_check": "Check 478 landmarks, 52 face scores and the missing-face case."
+    },
+    "hands": {
+      "groups": [
+        "tasks",
+        "hand",
+        "motion_notices"
+      ],
+      "offline_cpu_check": "Check 21 landmarks per hand, handedness and occlusion."
+    },
+    "body": {
+      "groups": [
+        "python",
+        "gnm",
+        "base",
+        "gnm_body"
+      ],
+      "offline_cpu_check": "Reopen a neutral body and a synthetic bent limb with twist helpers."
+    },
+    "head": {
+      "groups": [
+        "python",
+        "gnm",
+        "base",
+        "gnm_head"
+      ],
+      "offline_cpu_check": "Round-trip neutral and asymmetric expressions with the Head rig."
+    },
+    "openxr": {
+      "groups": [
+        "python",
+        "gnm",
+        "base",
+        "gnm_openxr_head"
+      ],
+      "offline_cpu_check": "Check 68 OpenXR coefficients and neutral defaults."
+    },
+    "expression": {
+      "groups": [
+        "python",
+        "gnm",
+        "base",
+        "lite",
+        "gnm_head",
+        "gnm_openxr_head",
+        "gnm_head_pca_to_openxr"
+      ],
+      "offline_cpu_check": "Test both projection directions, neutral eyes and left/right blink."
+    },
+    "landmarks_small": {
+      "groups": [
+        "python",
+        "gnm",
+        "base",
+        "lite",
+        "predict",
+        "glr_head_small"
+      ],
+      "offline_cpu_check": "Measure landmarks on a synthetic head. No identity reconstruction."
+    },
+    "likeness": {
+      "groups": [
+        "python",
+        "gnm",
+        "base",
+        "lite",
+        "predict",
+        "gnm_head",
+        "glr_head_large",
+        "gmr_head"
+      ],
+      "offline_cpu_check": "Run single-frame head regression on a synthetic authorized fixture."
+    },
+    "refinement": {
+      "groups": [
+        "python",
+        "gnm",
+        "base",
+        "lite",
+        "predict",
+        "gnm_head",
+        "glr_head_large",
+        "gmr_head"
+      ],
+      "offline_cpu_check": "Run multi-frame refinement with CPU JAX and a bounded fixture."
+    }
+  },
+  "groups": {
+    "tasks": [
+      {
+        "path": "LICENSE.txt",
+        "version": "0.10.14",
+        "bytes": 12331,
+        "sha256": "8707eef0533987efc5b155d64761eeb6e20793f50b9bd1a68dad1cf4719d0ed8",
+        "origin": "https://github.com/davemt74-lang/software/blob/789f8521b02fcb1fcca13acf19d0fd134755f291/assets/mediapipe/LICENSE.txt",
+        "license": "Apache-2.0"
+      },
+      {
+        "path": "NOTICE.txt",
+        "version": "0.10.14",
+        "bytes": 376,
+        "sha256": "3c6add1084cc3df7157d859ef3748a3c4fdbdac80eee1599334d57a9645ebde8",
+        "origin": "https://github.com/davemt74-lang/software/blob/789f8521b02fcb1fcca13acf19d0fd134755f291/assets/mediapipe/NOTICE.txt",
+        "license": "Apache-2.0"
+      },
+      {
+        "path": "vision_bundle.mjs",
+        "version": "0.10.14",
+        "bytes": 136870,
+        "sha256": "e77f281f9619150d937023c355bae170e9120e3b9e43f1e23a2a7bee07197669",
+        "origin": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs",
+        "license": "Apache-2.0"
+      },
+      {
+        "path": "wasm/vision_wasm_internal.js",
+        "version": "0.10.14",
+        "bytes": 209826,
+        "sha256": "9440cf0cc0cea21800e31581ec32aeedcc5fbf9df4509796bbc7d3f99e52ab9c",
+        "origin": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm/vision_wasm_internal.js",
+        "license": "Apache-2.0"
+      },
+      {
+        "path": "wasm/vision_wasm_internal.wasm",
+        "version": "0.10.14",
+        "bytes": 9423986,
+        "sha256": "f82a8e6c05e08a44cc9f9e7ec5f845935bcbb1b1500ebe8c2f4812fb4e2917dc",
+        "origin": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm/vision_wasm_internal.wasm",
+        "license": "Apache-2.0"
+      },
+      {
+        "path": "wasm/vision_wasm_nosimd_internal.js",
+        "version": "0.10.14",
+        "bytes": 209735,
+        "sha256": "abe9b6fbeaf86fcb53a5edce3926c82ccb0619e18fed4d9d9ce561ee7f55e054",
+        "origin": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm/vision_wasm_nosimd_internal.js",
+        "license": "Apache-2.0"
+      },
+      {
+        "path": "wasm/vision_wasm_nosimd_internal.wasm",
+        "version": "0.10.14",
+        "bytes": 9294247,
+        "sha256": "38b61feab2fd7934e05cbe9f68baa308978a5e3b7f85c1913bb8ae89b8ef8b97",
+        "origin": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm/vision_wasm_nosimd_internal.wasm",
+        "license": "Apache-2.0"
+      }
+    ],
+    "pose": [
+      {
+        "path": "pose_landmarker_lite.task",
+        "version": "float16/1",
+        "bytes": 5777746,
+        "sha256": "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a",
+        "origin": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+        "license": "Apache-2.0"
+      }
+    ],
+    "face": [
+      {
+        "path": "face_landmarker.task",
+        "version": "float16/1",
+        "bytes": 3758596,
+        "sha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+        "origin": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task?generation=1683136941916318",
+        "license": "Apache-2.0"
+      }
+    ],
+    "hand": [
+      {
+        "path": "hand_landmarker.task",
+        "version": "float16/1",
+        "bytes": 7819105,
+        "sha256": "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1",
+        "origin": "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task?generation=1682480004222387",
+        "license": "Apache-2.0"
+      }
+    ],
+    "python": [
+      {
+        "path": "runtime/cpython-3.12.16+20261211-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+        "version": "3.12.16+20261211",
+        "bytes": 22405108,
+        "sha256": "7e10570ab4d0c7b21560f86ddf8b2214f4192a9ec4428c57b8250adab68755cd",
+        "origin": "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.12.16%2B20261211-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+        "license": "PSF-2.0 + bundled notices pending"
+      }
+    ],
+    "gnm": [
+      {
+        "path": "wheels/google_gnm-3.0.0-py3-none-any.whl",
+        "version": "3.0.0",
+        "bytes": null,
+        "sha256": null,
+        "origin": "https://github.com/google/GNM/blob/69a73d4e70c0daacdb2af9e71cc8e52260868781/pyproject.toml",
+        "license": "Apache-2.0 + bundled notices"
+      },
+      {
+        "path": "notices/GNM-LICENSE",
+        "version": "3.0.0",
+        "bytes": 12823,
+        "sha256": "ba12fffb7f905c67daa3e0d9656e8638d3a0d0eee70862ec17da7db429be19f0",
+        "origin": "https://github.com/google/GNM/blob/69a73d4e70c0daacdb2af9e71cc8e52260868781/LICENSE",
+        "license": "Apache-2.0 + bundled notices"
+      }
+    ],
+    "glr_head_large": [
+      {
+        "path": "models/glr-v4/v4_0/tflite/glr_head_large/metadata.json",
+        "version": "4.0",
+        "bytes": 74506,
+        "sha256": "6e3426d4e9d84eeef0fc6fd29b00ed01ce7ea57d7da85e729a00c16bf41102b2",
+        "origin": "https://huggingface.co/google/glr-v4/resolve/e7139c988ea7c1c6f0fc481fc0a5d7198f0f217a/v4_0/tflite/glr_head_large/metadata.json",
+        "license": "Apache-2.0"
+      },
+      {
+        "path": "models/glr-v4/v4_0/tflite/glr_head_large/model.tflite",
+        "version": "4.0",
+        "bytes": 1587717808,
+        "sha256": "78a9d416fa61f290d0c1a22be8a60626e0b6ce4befab048b8f8ba0e5039459cc",
+        "origin": "https://huggingface.co/google/glr-v4/resolve/e7139c988ea7c1c6f0fc481fc0a5d7198f0f217a/v4_0/tflite/glr_head_large/model.tflite",
+        "license": "Apache-2.0"
+      }
+    ],
+    "glr_head_small": [
+      {
+        "path": "models/glr-v4/v4_0/tflite/glr_head_small/metadata.json",
+        "version": "4.0",
+        "bytes": 74506,
+        "sha256": "6e3426d4e9d84eeef0fc6fd29b00ed01ce7ea57d7da85e729a00c16bf41102b2",
+        "origin": "https://huggingface.co/google/glr-v4/resolve/e7139c988ea7c1c6f0fc481fc0a5d7198f0f217a/v4_0/tflite/glr_head_small/metadata.json",
+        "license": "Apache-2.0"
+      },
+      {
+        "path": "models/glr-v4/v4_0/tflite/glr_head_small/model.tflite",
+        "version": "4.0",
+        "bytes": 33359088,
+        "sha256": "3bc19356b095dd4973e9781c771eb0838787f7dc5c3e1544b56c7670d01cb174",
+        "origin": "https://huggingface.co/google/glr-v4/resolve/e7139c988ea7c1c6f0fc481fc0a5d7198f0f217a/v4_0/tflite/glr_head_small/model.tflite",
+        "license": "Apache-2.0"
+      }
+    ],
+    "gmr_head": [
+      {
+        "path": "models/gmr-v4/v4_0/tflite/gmr_head/metadata.json",
+        "version": "4.0",
+        "bytes": 1615,
+        "sha256": "2f5a27643cbf29a6d534668f2228aa8b86e2d701e61c9c78d19225025dad15e8",
+        "origin": "https://huggingface.co/google/gmr-v4/resolve/d035e2875e132e7b82924862c5e05974b041364c/v4_0/tflite/gmr_head/metadata.json",
+        "license": "Apache-2.0"
+      },
+      {
+        "path": "models/gmr-v4/v4_0/tflite/gmr_head/model.tflite",
+        "version": "4.0",
+        "bytes": 1872660656,
+        "sha256": "6ad55f8ce0404940b7ac1da758ec7a663f7b433de20f6d3146c41506ddf7e877",
+        "origin": "https://huggingface.co/google/gmr-v4/resolve/d035e2875e132e7b82924862c5e05974b041364c/v4_0/tflite/gmr_head/model.tflite",
+        "license": "Apache-2.0"
+      }
+    ],
+    "gnm_head_pca_to_openxr": [
+      {
+        "path": "models/gnm-expression-mapper-v4/v4_0/tflite/gnm_head_pca_to_openxr/metadata.json",
+        "version": "4.0",
+        "bytes": 12159,
+        "sha256": "d331bceff88edda9d328d1fc5cb475f98cbacd958048ee989dd0df0cfb95f367",
+        "origin": "https://huggingface.co/google/gnm-expression-mapper-v4/resolve/90363294a9c1d3cefc2e983c6ab9e75ae34d178f/v4_0/tflite/gnm_head_pca_to_openxr/metadata.json",
+        "license": "Apache-2.0"
+      },
+      {
+        "path": "models/gnm-expression-mapper-v4/v4_0/tflite/gnm_head_pca_to_openxr/model.tflite",
+        "version": "4.0",
+        "bytes": 2707332,
+        "sha256": "3ad858ea7c74dc6f01af3a76f442717d99de555d19616254a2271d0b5df97ea1",
+        "origin": "https://huggingface.co/google/gnm-expression-mapper-v4/resolve/90363294a9c1d3cefc2e983c6ab9e75ae34d178f/v4_0/tflite/gnm_head_pca_to_openxr/model.tflite",
+        "license": "Apache-2.0"
+      }
+    ],
+    "gnm_body": [
+      {
+        "path": "models/gnm-v4/v4_0/gnm_body.npz",
+        "version": "4.0",
+        "bytes": 78725750,
+        "sha256": "262c7a3ff1a3b28926b3b251324a58c465eace7a8d1950c9da28f41db3556353",
+        "origin": "https://huggingface.co/google/gnm-v4/resolve/8d61589a34a9d2edbaf29a36bf280421f3aab632/v4_0/gnm_body.npz",
+        "license": "Apache-2.0"
+      }
+    ],
+    "gnm_head": [
+      {
+        "path": "models/gnm-v4/v4_0/gnm_head.npz",
+        "version": "4.0",
+        "bytes": 53838789,
+        "sha256": "89bfb586614cf9baf7afbbe552877d6e96ea9d1877117fb8d01ebca0b0a2fc44",
+        "origin": "https://huggingface.co/google/gnm-v4/resolve/8d61589a34a9d2edbaf29a36bf280421f3aab632/v4_0/gnm_head.npz",
+        "license": "Apache-2.0"
+      }
+    ],
+    "gnm_openxr_head": [
+      {
+        "path": "models/gnm-v4/v4_0/gnm_openxr_head.npz",
+        "version": "4.0",
+        "bytes": 33613623,
+        "sha256": "92b12b276fa9612c529ff58ff68847691ba31ec3551f498f8f7e32a5dc544229",
+        "origin": "https://huggingface.co/google/gnm-v4/resolve/8d61589a34a9d2edbaf29a36bf280421f3aab632/v4_0/gnm_openxr_head.npz",
+        "license": "Apache-2.0"
+      }
+    ],
+    "motion_notices": [
+      {
+        "path": "NOTICE-MOTION-R7.txt",
+        "version": "1",
+        "bytes": 832,
+        "sha256": "cdb9fff26a9ce1f09ffc646f20f4df1bf5083c9c8c0ba8d5d1bf9f66aaedcb64",
+        "origin": "https://github.com/davemt74-lang/software/blob/codex/homeserver-r7-phase1/assets/mediapipe/NOTICE-MOTION-R7.txt",
+        "license": "Apache-2.0"
+      }
+    ]
+  }
+}

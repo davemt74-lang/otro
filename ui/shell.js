@@ -200,6 +200,11 @@
     feedLink.href = '/api/v1/control/homeserver-apps/vp3.feed/preview/';
     feedLink.textContent = 'Feed';
     primary.appendChild(feedLink);
+    const music = byId('ownedMusicLink');
+    if (music) {
+      music.className = 'nav-item';
+      primary.appendChild(music);
+    }
     // Keep every canonical workspace reachable from Agent Chat. The original
     // nav remains available to modules that use its buttons programmatically.
     function syncWorkspaceLinks() {

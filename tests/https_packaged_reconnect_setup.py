@@ -59,9 +59,21 @@ assert status["cloud"]["state"] in {"offline", "reconnecting"}
 
 config_path = Path(config_path_raw)
 config_path.parent.mkdir(parents=True, exist_ok=True)
+linked_expected = None
+if os.environ.get("HOMESERVER_LINKED_PACKAGED_REQUIRED") == "1":
+    import hashlib
+    from app.database import migration_files
+    identity = json.loads((ROOT_DIR / "VP3_RELEASE_IDENTITY.json").read_bytes())
+    policy = json.loads((ROOT_DIR / "VP3_LINKED_RELEASE.json").read_bytes())
+    with (ROOT_DIR / "dist/HomeServer.exe").open("rb") as executable:
+        binary_hash = hashlib.file_digest(executable, "sha256").hexdigest()
+    linked_expected = {"identity": identity, "protocols": policy, "running_build_sha256": binary_hash,
+                       "schema_version": max([1, *(version for version, _ in migration_files())])}
+
 config_path.write_text(
     json.dumps(
         {
+            "linked_expected": linked_expected,
             "endpoint": endpoint,
             "local_token": local_token,
             "session_token": session_token,

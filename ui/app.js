@@ -55,7 +55,7 @@ function ensureBackupWorkspace() {
     section.id = 'view-backups';
     section.innerHTML = `
       <div class="section-intro split">
-        <div><h2>Backup & Restore</h2><p>Create portable local snapshots of HomeServer data, users, permissions, knowledge, and installed-app data.</p></div>
+        <div><h2>Backup & Restore</h2><p>Manage local backup ZIPs for the main database and installed apps. For private records, open <a href="/system#protectionR7">Data Protection &amp; Recovery</a>.</p></div>
         <div class="backup-actions"><button class="button secondary" id="stageRestoreButton" type="button">Stage restore</button><button class="button primary" id="createBackupButton" type="button">Create backup</button><input class="hidden" id="restoreBackupFile" type="file" accept=".zip,application/zip"></div>
       </div>
       <div class="backup-warning"><strong>Private archive:</strong> backup ZIPs contain private HomeServer data and are not encrypted by the ZIP format. Keep exported copies somewhere you control and protect.</div>
@@ -402,7 +402,7 @@ async function loadBackups() {
   const health=data.health||{};
   const coverage=health.coverage||{};
   if ($('backupHealth')) $('backupHealth').innerHTML =
-    '<div class="panel backup-health"><div><p class="eyebrow">BACKUP HEALTH</p><h3>'+(health.invalid_backup_count?'Needs attention':'Protected')+'</h3></div>'+
+    '<div class="panel backup-health"><div><p class="eyebrow">LOCAL ZIP CHECK</p><h3>'+(health.invalid_backup_count?'Needs attention':health.backup_count?'Valid archives':'No archives')+'</h3></div>'+
     '<div class="backup-health-grid"><span><strong>'+Number(health.backup_count||0)+'</strong> valid backups</span>'+
     '<span><strong>'+Number(health.invalid_backup_count||0)+'</strong> invalid</span>'+
     '<span><strong>'+(coverage.app_data?'Yes':'No')+'</strong> app data</span>'+

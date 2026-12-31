@@ -36,8 +36,8 @@ def snapshot(dataset: str) -> dict:
         if not session or not authority['active'] or not authority['scope'].get('cloud_allowed', False) or state['session_hash'] != hashlib.sha256(session['session_token'].encode()).hexdigest():
             return {'records': [], 'files': [], 'state': 'not_paired', 'synced_at': None}
         with db() as connection:
-            row = connection.execute('SELECT body_json,synced_at FROM workspace_sync_snapshots WHERE peer_id=? AND dataset=?', (state['peer_id'], dataset)).fetchone()
-        value = json.loads(row['body_json']) if row else {'records': [], 'files': []}
+            row = connection.execute('SELECT body_json,revision,synced_at FROM workspace_sync_snapshots WHERE peer_id=? AND dataset=?', (state['peer_id'], dataset)).fetchone()
+        value = sync._validate_snapshot(row['body_json'].encode(),dataset,row['revision']) if row else {'records': [], 'files': []}
         return {**value, 'synced_at': row['synced_at'] if row else None, 'state': 'available' if row else 'waiting'}
 
 

@@ -4,6 +4,9 @@ on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
     paths:
+      - 'VP3_LINKED_RELEASE.json'
+      - 'HomeServer.spec'
+      - 'scripts/*linked_release*'
       - 'app/services/**'
       - 'app/tasks_api.py'
       - 'tests/**'
@@ -118,6 +121,12 @@ jobs:
           tests/fixtures/tracky_v274_resilience_vectors.json
           tests/homeserver_v23_release_acceptance.py
           tests/homeserver_v24_release_acceptance.py
+      - name: Linked release identity and producer acceptance
+        shell: bash
+        run: |
+          python tests/linked_release_v1.py
+          python tests/linked_release_producer_v1.py
+          python tests/linked_release_bridge_v1.py
       - name: Verify migration chain through schema 52
         run: python tests/migrations.py
       - name: Verify v2.4 federated authority

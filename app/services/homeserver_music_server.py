@@ -28,7 +28,7 @@ def _ensure_app()->dict[str,Any]:
     return app
 
 
-def _connect()->sqlite3.Connection:
+def _connect(*, current=None)->sqlite3.Connection:
     _ensure_app()
     path=homeserver_app_resources.sqlite_path(APP_KEY,"music-server.db")
     connection=sqlite3.connect(path,timeout=15)
@@ -87,6 +87,18 @@ def _connect()->sqlite3.Connection:
     if "sync_generation" not in columns:
         connection.execute("ALTER TABLE music_tracks ADD COLUMN sync_generation INTEGER NOT NULL DEFAULT 0")
         connection.commit()
+    def public_track(media_id):
+        # Recheck the backing Media Server before trusting a restored music
+        # index. Cache only for this query session, never across requests.
+        nonlocal current
+        if current is None:
+            try:
+                current={r["media_id"] for r in homeserver_media_server.audio_source_records()}
+            except Exception:
+                current=set()
+        return media_id in current
+    connection.create_function("public_track",1,public_track)
+    connection.execute("CREATE TEMP VIEW current_tracks AS SELECT * FROM music_tracks WHERE public_track(media_id)")
     return connection
 
 
@@ -118,10 +130,12 @@ def sync()->dict[str,Any]:
     _ensure_app()
     try:
         records=homeserver_media_server.audio_source_records()
+        retained=homeserver_media_server.retained_audio_ids()
     except Exception as exc:
         raise MusicServerError("Media Server is unavailable. Install, map a media folder, and scan it first.",409) from exc
-    connection=_connect()
+    connection=_connect(current={r["media_id"] for r in records})
     try:
+        connection.create_function("retained",1,retained.__contains__)
         generation=int(connection.execute("SELECT COALESCE(MAX(sync_generation),0)+1 FROM music_tracks").fetchone()[0])
         for row in records:
             media_id=str(row["media_id"])
@@ -138,7 +152,7 @@ def sync()->dict[str,Any]:
                     str(row.get("updated_at") or ""),generation,
                 ),
             )
-        connection.execute("DELETE FROM music_tracks WHERE sync_generation<>?",(generation,))
+        connection.execute("DELETE FROM music_tracks WHERE sync_generation<>? AND NOT retained(media_id)",(generation,))
         connection.execute("DELETE FROM music_favorites WHERE media_id NOT IN (SELECT media_id FROM music_tracks)")
         connection.execute("DELETE FROM music_playlist_items WHERE media_id NOT IN (SELECT media_id FROM music_tracks)")
         connection.execute("DELETE FROM music_queue WHERE media_id NOT IN (SELECT media_id FROM music_tracks)")
@@ -148,9 +162,9 @@ def sync()->dict[str,Any]:
                WHERE singleton=1 AND current_media_id<>'' AND current_media_id NOT IN (SELECT media_id FROM music_tracks)"""
         )
         connection.commit()
-        total=int(connection.execute("SELECT COUNT(*) FROM music_tracks").fetchone()[0])
-        artists=int(connection.execute("SELECT COUNT(DISTINCT artist) FROM music_tracks").fetchone()[0])
-        albums=int(connection.execute("SELECT COUNT(DISTINCT artist||'\n'||album) FROM music_tracks").fetchone()[0])
+        total=int(connection.execute("SELECT COUNT(*) FROM current_tracks").fetchone()[0])
+        artists=int(connection.execute("SELECT COUNT(DISTINCT artist) FROM current_tracks").fetchone()[0])
+        albums=int(connection.execute("SELECT COUNT(DISTINCT artist||'\n'||album) FROM current_tracks").fetchone()[0])
     finally:
         connection.close()
     return {"contract":CONTRACT,"tracks":total,"artists":artists,"albums":albums,"source":"vp3.media-server"}
@@ -183,10 +197,10 @@ def tracks(query:str="",artist:str="",album:str="",limit:int=200)->dict[str,Any]
     where=(" WHERE "+" AND ".join(clauses)) if clauses else ""
     try:
         rows=connection.execute(
-            "SELECT * FROM music_tracks"+where+" ORDER BY artist COLLATE NOCASE,album COLLATE NOCASE,track_no,title COLLATE NOCASE LIMIT ?",
+            "SELECT * FROM current_tracks"+where+" ORDER BY artist COLLATE NOCASE,album COLLATE NOCASE,track_no,title COLLATE NOCASE LIMIT ?",
             (*params,max(1,min(int(limit),1000))),
         ).fetchall()
-        total=int(connection.execute("SELECT COUNT(*) FROM music_tracks"+where,tuple(params)).fetchone()[0])
+        total=int(connection.execute("SELECT COUNT(*) FROM current_tracks"+where,tuple(params)).fetchone()[0])
     finally:
         connection.close()
     return {"contract":CONTRACT,"tracks":[_track(row) for row in rows],"count":len(rows),"total":total}
@@ -197,7 +211,7 @@ def artists(limit:int=500)->dict[str,Any]:
     try:
         rows=connection.execute(
             """SELECT artist,COUNT(*) tracks,COUNT(DISTINCT album) albums
-               FROM music_tracks GROUP BY artist ORDER BY artist COLLATE NOCASE LIMIT ?""",
+               FROM current_tracks GROUP BY artist ORDER BY artist COLLATE NOCASE LIMIT ?""",
             (max(1,min(int(limit),1000)),),
         ).fetchall()
     finally:
@@ -210,13 +224,13 @@ def albums(artist:str="",limit:int=500)->dict[str,Any]:
     try:
         if artist:
             rows=connection.execute(
-                """SELECT artist,album,COUNT(*) tracks FROM music_tracks WHERE artist=?
+                """SELECT artist,album,COUNT(*) tracks FROM current_tracks WHERE artist=?
                    GROUP BY artist,album ORDER BY album COLLATE NOCASE LIMIT ?""",
                 (str(artist)[:240],max(1,min(int(limit),1000))),
             ).fetchall()
         else:
             rows=connection.execute(
-                """SELECT artist,album,COUNT(*) tracks FROM music_tracks
+                """SELECT artist,album,COUNT(*) tracks FROM current_tracks
                    GROUP BY artist,album ORDER BY artist COLLATE NOCASE,album COLLATE NOCASE LIMIT ?""",
                 (max(1,min(int(limit),1000)),),
             ).fetchall()
@@ -228,7 +242,7 @@ def albums(artist:str="",limit:int=500)->dict[str,Any]:
 def favorite(media_id:str,enabled:bool=True)->dict[str,Any]:
     connection=_connect()
     try:
-        if not connection.execute("SELECT 1 FROM music_tracks WHERE media_id=?",(media_id,)).fetchone():
+        if not connection.execute("SELECT 1 FROM current_tracks WHERE media_id=?",(media_id,)).fetchone():
             raise MusicServerError("Track not found.",404)
         if enabled:
             connection.execute("INSERT OR IGNORE INTO music_favorites(media_id) VALUES (?)",(media_id,))
@@ -244,7 +258,7 @@ def favorites()->dict[str,Any]:
     connection=_connect()
     try:
         rows=connection.execute(
-            """SELECT t.* FROM music_favorites f JOIN music_tracks t ON t.media_id=f.media_id
+            """SELECT t.* FROM music_favorites f JOIN current_tracks t ON t.media_id=f.media_id
                ORDER BY f.created_at DESC"""
         ).fetchall()
     finally:
@@ -286,7 +300,7 @@ def playlist(playlist_id:str)->dict[str,Any]:
         if not row:
             raise MusicServerError("Playlist not found.",404)
         items=connection.execute(
-            """SELECT t.* FROM music_playlist_items i JOIN music_tracks t ON t.media_id=i.media_id
+            """SELECT t.* FROM music_playlist_items i JOIN current_tracks t ON t.media_id=i.media_id
                WHERE i.playlist_id=? ORDER BY i.position,t.title""",
             (playlist_id,),
         ).fetchall()
@@ -300,7 +314,7 @@ def playlist_add(playlist_id:str,media_id:str)->dict[str,Any]:
     try:
         if not connection.execute("SELECT 1 FROM music_playlists WHERE playlist_id=?",(playlist_id,)).fetchone():
             raise MusicServerError("Playlist not found.",404)
-        if not connection.execute("SELECT 1 FROM music_tracks WHERE media_id=?",(media_id,)).fetchone():
+        if not connection.execute("SELECT 1 FROM current_tracks WHERE media_id=?",(media_id,)).fetchone():
             raise MusicServerError("Track not found.",404)
         pos=int(connection.execute("SELECT COALESCE(MAX(position),-1)+1 FROM music_playlist_items WHERE playlist_id=?",(playlist_id,)).fetchone()[0])
         connection.execute(
@@ -341,7 +355,7 @@ def delete_playlist(playlist_id:str)->dict[str,Any]:
 def queue_add(media_id:str)->dict[str,Any]:
     connection=_connect()
     try:
-        if not connection.execute("SELECT 1 FROM music_tracks WHERE media_id=?",(media_id,)).fetchone():
+        if not connection.execute("SELECT 1 FROM current_tracks WHERE media_id=?",(media_id,)).fetchone():
             raise MusicServerError("Track not found.",404)
         pos=int(connection.execute("SELECT COALESCE(MAX(position),-1)+1 FROM music_queue").fetchone()[0])
         connection.execute("INSERT INTO music_queue(position,media_id) VALUES (?,?)",(pos,media_id))
@@ -365,10 +379,11 @@ def queue()->dict[str,Any]:
     connection=_connect()
     try:
         rows=connection.execute(
-            """SELECT q.position,t.* FROM music_queue q JOIN music_tracks t ON t.media_id=q.media_id
+            """SELECT q.position,t.* FROM music_queue q JOIN current_tracks t ON t.media_id=q.media_id
                ORDER BY q.position"""
         ).fetchall()
-        state=connection.execute("SELECT * FROM music_state WHERE singleton=1").fetchone()
+        state=connection.execute("""SELECT * FROM music_state WHERE singleton=1
+            AND current_media_id IN (SELECT media_id FROM current_tracks)""").fetchone()
     finally:
         connection.close()
     return {
@@ -390,7 +405,7 @@ def playback(command:str,media_id:str="",position_seconds:float=0)->dict[str,Any
         selected=media_id or (str(current["current_media_id"]) if current else "")
         if cmd=="play" and not selected:
             raise MusicServerError("Select a track before starting playback.",409)
-        if selected and not connection.execute("SELECT 1 FROM music_tracks WHERE media_id=?",(selected,)).fetchone():
+        if selected and not connection.execute("SELECT 1 FROM current_tracks WHERE media_id=?",(selected,)).fetchone():
             raise MusicServerError("Track not found.",404)
         playing=1 if cmd=="play" else 0
         if cmd=="stop":
@@ -409,9 +424,9 @@ def playback(command:str,media_id:str="",position_seconds:float=0)->dict[str,Any
 def status()->dict[str,Any]:
     connection=_connect()
     try:
-        total=int(connection.execute("SELECT COUNT(*) FROM music_tracks").fetchone()[0])
-        artists_count=int(connection.execute("SELECT COUNT(DISTINCT artist) FROM music_tracks").fetchone()[0])
-        albums_count=int(connection.execute("SELECT COUNT(DISTINCT artist||'\n'||album) FROM music_tracks").fetchone()[0])
+        total=int(connection.execute("SELECT COUNT(*) FROM current_tracks").fetchone()[0])
+        artists_count=int(connection.execute("SELECT COUNT(DISTINCT artist) FROM current_tracks").fetchone()[0])
+        albums_count=int(connection.execute("SELECT COUNT(DISTINCT artist||'\n'||album) FROM current_tracks").fetchone()[0])
         playlists_count=int(connection.execute("SELECT COUNT(*) FROM music_playlists").fetchone()[0])
         favorites_count=int(connection.execute("SELECT COUNT(*) FROM music_favorites").fetchone()[0])
     finally:

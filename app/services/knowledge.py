@@ -15,6 +15,7 @@ from pypdf import PdfReader
 from ..config import settings
 from ..database import db
 from . import federated_data
+from .private_media_policy import private_media_path, private_file_prefix, private_media_type
 
 SUPPORTED_EXTENSIONS = {
     ".txt",
@@ -67,7 +68,7 @@ def _normalize_text(text: str) -> str:
 
 def extract_text(filename: str, data: bytes) -> str:
     suffix = Path(filename).suffix.lower()
-    if suffix not in SUPPORTED_EXTENSIONS:
+    if private_media_path(filename) or private_file_prefix(data) or suffix not in SUPPORTED_EXTENSIONS:
         allowed = ", ".join(sorted(SUPPORTED_EXTENSIONS))
         raise KnowledgeImportError(f"Unsupported file type. Supported types: {allowed}")
 
@@ -221,7 +222,8 @@ def ingest_document(filename: str, media_type: str | None, data: bytes) -> dict[
         )
 
     suffix = Path(original_name).suffix.lower()
-    if suffix not in SUPPORTED_EXTENSIONS:
+    if (private_media_path(filename) or private_media_type(media_type) or private_file_prefix(data)
+            or suffix not in SUPPORTED_EXTENSIONS):
         allowed = ", ".join(sorted(SUPPORTED_EXTENSIONS))
         raise KnowledgeImportError(f"Unsupported file type. Supported types: {allowed}")
 

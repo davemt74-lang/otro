@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; img-src data:; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Music · HomeServer</title>
+  <link rel="stylesheet" href="/assets/owned-music-r7.css">
+  <script src="/assets/owned-music-r7.js" defer></script>
+</head>
+<body>
+<main>
+  <header><a href="/">HomeServer</a><span>Private listener · This PC</span></header>
+  <h1>Music</h1>
+  <p id="message" role="status" aria-live="polite">Checking the local reader…</p>
+  <section id="open" hidden>
+    <h2>Open .vp3</h2>
+    <p>Choose a personal VP3 or Stoneward purchase and the matching listener backup. Playback uses this PC’s selected output. Keep your original files and store the unlock secret separately.</p>
+    <p>Up to 256 MiB. VP3M 1.0 and 1.1 audio. Use a compatible standalone reader for video.</p>
+    <form autocomplete="off">
+      <label>Personal copy<input id="media" type="file" accept=".vp3" required></label>
+      <label>Listener backup<input id="backup" type="file" accept=".vp3b" required></label>
+      <label>Unlock secret<input id="secret" type="password" minlength="43" maxlength="43" autocomplete="new-password" required></label>
+      <details id="records">
+        <summary>Recording updates and recovery proof</summary>
+        <p>Optional for most copies. Keep these files with your backup. This PC remembers signed updates, incident proof and encrypted correction files after you close the player.</p>
+        <label>Recording corrections<input id="corrections" type="file" accept=".vp3u" multiple></label>
+        <label>Original signed record<input id="original" type="file" accept=".vp3t"></label>
+        <label>Latest signed record<input id="latest" type="file" accept=".vp3t"></label>
+        <p>A verified newer record applies to this publisher even if opening fails. An affected copy may also need both files below. An offline player cannot discover later incidents.</p>
+        <label>Incident statement<input id="incident" type="file"></label>
+        <label>Independent proof for this copy<input id="proof" type="file"></label>
+      </details>
+      <button id="unlock" disabled>Open for this session</button>
+    </form>
+  </section>
+  <section id="active" hidden>
+    <div class="artist" id="artist"></div>
+    <h2 id="release"></h2>
+    <p id="details"></p>
+    <details id="recording" hidden>
+      <summary>Recording history</summary>
+      <p>These signed records describe the evidence available on this PC. They cannot prove a human performance. Later changes may exist.</p>
+      <div id="evidence"></div>
+    </details>
+    <label>Track<select id="tracks"></select></label>
+    <nav id="tabs" aria-label="Album information"></nav>
+    <article aria-live="off" id="content"></article>
+    <details id="controls">
+      <summary>Local SDK controller</summary>
+      <p>Start playback here first. Allow a separate control panel to play, pause, skip or seek on this album for up to one hour. It sees only whether playback is active.</p>
+      <button id="allow" disabled>Allow controls</button>
+      <button id="disconnect" hidden>Disconnect controls</button>
+      <div id="controller"></div>
+      <p id="connection" role="status"></p>
+    </details>
+    <footer>
+      <label id="time" for="seek"></label>
+      <input type="range" id="seek" min="0" value="0" aria-label="Track position">
+      <div class="row">
+        <button id="play">Play</button>
+        <button id="back">Restart</button>
+        <button id="loop" aria-pressed="false">Repeat</button>
+        <button id="close">Close &amp; lock</button>
+      </div>
+      <p>Disconnecting controls or closing this tab leaves music available. Close &amp; lock clears the session and playhead. It does not erase your files or certify this PC for resale.</p>
+    </footer>
+  </section>
+</main>
+</body></html>

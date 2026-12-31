@@ -16,6 +16,7 @@ from typing import Any, BinaryIO
 from ..config import settings
 from ..database import db, migration_files
 from . import component_packages, backups, hardware_adapters, release_readiness, system_state, vp3_os
+from . import restore_io, upgrade_recovery_r7
 from .runtime_control import request_runtime_command, runtime_control_available
 
 ROLLOUT_VERSION = "v1.1"
@@ -28,6 +29,7 @@ VERSION_RE = re.compile(r"^v?\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9._-]+)?$")
 CHANNELS = {"stable", "beta", "dev"}
 RINGS = {"pilot", "staged", "broad"}
 
+_APPLY = threading.Lock()
 _STOP = threading.Event()
 _THREAD: threading.Thread | None = None
 _ALLOWED_PACKAGE_FILES = {
@@ -464,7 +466,7 @@ def _validate_package(path: Path) -> dict[str, Any]:
                     raise RolloutError(f"SHA256SUMS.txt does not match {name}.")
 
             components = None
-            if kind == "core_update":
+            if kind == "core_update" or (manifest.get("current_schema_version") and {"INSTALL_SPACE.json", "COMPONENTS.json"}.issubset(verified)):
                 if not {"INSTALL_SPACE.json", "COMPONENTS.json"}.issubset(verified):
                     raise RolloutError("Core update metadata is missing.")
                 try:
@@ -472,7 +474,7 @@ def _validate_package(path: Path) -> dict[str, Any]:
                     core = components["components"]["core"]
                     space = json.loads(archive.read("INSTALL_SPACE.json"))
                     if (core["version"] != version or core["files"]["HomeServer.exe"]["sha256"] != files.get("HomeServer.exe") or
-                        space.get("application_sha256") != files.get("HomeServer.exe") or space.get("package_kind") != "core_update"):
+                        space.get("application_sha256") != files.get("HomeServer.exe") or (kind == "core_update" and space.get("package_kind") != kind)):
                         raise ValueError("Core release identity mismatch")
                 except (ValueError, TypeError, KeyError) as exc:
                     raise RolloutError("Core update component metadata is invalid.") from exc
@@ -483,6 +485,7 @@ def _validate_package(path: Path) -> dict[str, Any]:
                 "version": version,
                 "channel": channel,
                 "minimum_schema_version": min_schema,
+                "current_schema_version": manifest.get("current_schema_version"),
                 "files": verified,
                 "release_notes": str(manifest.get("release_notes") or "")[:2000],
             }
@@ -647,6 +650,13 @@ def _pending_update_path() -> Path:
 
 
 def request_apply(package_id: int) -> dict[str, Any]:
+    with _APPLY:
+        if restore_io.present(_pending_update_path()):
+            raise RolloutError("Resolve the current update before starting another.", 409)
+        return _apply(package_id)
+
+
+def _apply(package_id: int) -> dict[str, Any]:
     package = get_package(package_id)
     if package["status"] != "approved":
         raise RolloutError("Only an approved update can be applied.", 409)
@@ -662,15 +672,18 @@ def request_apply(package_id: int) -> dict[str, Any]:
     if _sha256_file(archive_path) != package["package_sha256"]:
         raise RolloutError("Staged release package changed before apply.")
     metadata = _validate_package(archive_path)
-    if metadata["package_kind"] == "core_update":
+    if not metadata.get("components") or metadata.get("current_schema_version") != backups._supported_schema_version():
+        raise RolloutError("An in-place update needs verified components and a compatible schema.", 409)
+    if metadata["components"]:
         try:
-            component_packages.verify_runtimes(Path(sys.executable).resolve().parent, metadata["components"])
+            component_packages.verify_core_base(Path(sys.executable).resolve().parent, metadata["components"])
         except (ValueError, OSError) as exc:
             raise RolloutError(str(exc), 409) from exc
     apply_dir = _updates_root() / f"apply-{int(package_id)}"
-    if apply_dir.exists():
-        shutil.rmtree(apply_dir, ignore_errors=True)
-    apply_dir.mkdir(parents=True, exist_ok=True)
+    if restore_io.present(apply_dir):
+        # Never erase an unresolved rollback point or reuse its result file.
+        restore_io.move(apply_dir, apply_dir.with_name(apply_dir.name + "-held-" + os.urandom(8).hex()))
+    apply_dir.mkdir(parents=True, exist_ok=False)
     installer_path = apply_dir / "HomeServerSetup.exe"
     rollback_exe = apply_dir / "HomeServer.rollback.exe"
 
@@ -702,9 +715,7 @@ def request_apply(package_id: int) -> dict[str, Any]:
         "requested_at": _iso_now(),
     }
     pending_path = _pending_update_path()
-    temporary = pending_path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(pending, indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(temporary, pending_path)
+    restore_io.write_json(pending_path, pending)
 
     with db() as connection:
         cursor = connection.execute(
@@ -740,7 +751,8 @@ def request_apply(package_id: int) -> dict[str, Any]:
         **get_package(package_id),
         "shutdown_requested": True,
         "binary_rollback_ready": True,
-        "data_rollback_backup_ready": bool(package["rollback_backup_name"]),
+        "data_rollback_backup_ready": False,
+        "apply_checkpoint": "pending_shutdown",
     }
 
 
@@ -786,6 +798,11 @@ def discard_package(package_id: int) -> dict[str, Any]:
 
 
 def reconcile_update_results() -> list[dict[str, Any]]:
+    with _APPLY:
+        return _reconcile_results()
+
+
+def _reconcile_results() -> list[dict[str, Any]]:
     with db() as connection:
         rows = connection.execute(
             """
@@ -799,13 +816,27 @@ def reconcile_update_results() -> list[dict[str, Any]]:
     for row in rows:
         package_id = int(row["id"])
         result_path = _updates_root() / f"apply-{package_id}" / "update-result.json"
-        if not result_path.is_file():
-            continue
+        pending = None
         try:
-            result = json.loads(result_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(result, dict):
+            if _pending_update_path().exists():
+                pending = backups._decode_metadata(_pending_update_path().read_bytes())
+                if pending.get("package_id") != package_id:
+                    continue
+            if (pending and (result_path.parent / "commit.json").is_file()
+                    and upgrade_recovery_r7.verify_result(pending, result_path.parent, "applied")):
+                # A committed version repairs a lost or interrupted report.
+                result = {"status": "applied", "operation": pending["operation"], "reason": "verified_restart"}
+            elif result_path.is_file():
+                result = backups._decode_metadata(result_path.read_bytes())
+                if result.get("operation") and not pending:
+                    continue
+            else:
+                continue
+            if pending and pending.get("operation"):
+                if (result.get("operation") != pending["operation"] or
+                        not upgrade_recovery_r7.verify_result(pending, result_path.parent, result.get("status"))):
+                    continue
+        except (backups.BackupError, KeyError, TypeError, OSError, ValueError):
             continue
         status = str(result.get("status") or "").strip().lower()
         reason = str(result.get("reason") or "")[:500]
@@ -816,7 +847,7 @@ def reconcile_update_results() -> list[dict[str, Any]]:
             connection.execute(
                 """
                 UPDATE vp3_rollout_packages
-                SET status=?,failure_reason=?,
+                SET status=?,failure_reason=?,rollback_backup_name=COALESCE(?,rollback_backup_name),
                     applied_at=CASE WHEN ?='applied' THEN CURRENT_TIMESTAMP ELSE applied_at END,
                     updated_at=CURRENT_TIMESTAMP
                 WHERE id=? AND status='applying'
@@ -824,11 +855,13 @@ def reconcile_update_results() -> list[dict[str, Any]]:
                 (
                     status,
                     reason if status != "applied" else None,
+                    pending.get("rollback_backup_name") if pending else None,
                     status,
                     package_id,
                 ),
             )
-        _pending_update_path().unlink(missing_ok=True)
+        if pending:
+            _pending_update_path().unlink(missing_ok=True)
         _event(
             f"update.{status}",
             f"Controlled update {status.replace('_', ' ')}.",

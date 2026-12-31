@@ -29,8 +29,29 @@ UI_DIR = ROOT_DIR / "ui"
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(application: FastAPI):
+    # Direct ASGI starts must also check the same durable decision before any jobs.
+    from .services.restore_io import writer_lease
+    from .services.restore_runtime import guard_normal_start
+    with writer_lease(serving=True):
+        guard_normal_start()
+        if check := getattr(application.state, "before_supervised_jobs", None):
+            check()
+        async with _running_services(application):
+            if start_bridge := getattr(application.state, "start_supervised_bridge", None):
+                start_bridge()
+            from .services.upgrade_recovery_r7 import confirm_start
+            confirm_start()
+            from .services.system_health_r7 import observing
+            with observing(application):
+                yield
+
+
+@asynccontextmanager
+async def _running_services(_: FastAPI):
     initialize_database()
+    from .services import local_app_recovery
+    local_app_recovery.recover()
     from .services import homeserver_app_prebuilt
     homeserver_app_prebuilt.ensure_defaults()
     from .services import agent_mission_runtime
@@ -72,6 +93,10 @@ async def lifespan(_: FastAPI):
         operator_worker_runtime.start()
         yield
     finally:
+        from .services.owned_music_r7 import player as owned_player
+        owned_player.shutdown()
+        from .services import gnm_jobs_r7
+        gnm_jobs_r7.shutdown()
         operator_worker_runtime.stop()
         food_monster_auto_sync.scheduler.stop()
         vrss.stop()

@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -17,6 +18,7 @@ with tempfile.TemporaryDirectory(prefix="homeserver-remote-bridge-") as data_dir
     os.environ["HOMESERVER_DATA_DIR"] = data_dir
 
     from app.config import settings  # noqa: E402
+    from app.database import initialize_database  # noqa: E402
     from app.runtime import app  # noqa: E402
     from app.security import OWNER_CONTROL_TOKEN  # noqa: E402
     from app.services import remote_bridge  # noqa: E402
@@ -38,6 +40,9 @@ with tempfile.TemporaryDirectory(prefix="homeserver-remote-bridge-") as data_dir
         except remote_bridge.RemoteBridgeError:
             pass
 
+    # A saved identity without a database is a lost-volume incident. Build
+    # the disposable installation before testing its saved identity.
+    initialize_database()
     identity = load_or_create_remote_identity()
     identity_again = load_or_create_remote_identity()
     assert identity["device_id"] == identity_again["device_id"]
@@ -294,7 +299,9 @@ with tempfile.TemporaryDirectory(prefix="homeserver-remote-bridge-") as data_dir
         assert client.post("/api/v1/pairing/approve", json={"code": pair_json["code"]}).status_code == 200
         token = pair_json["claim_token"]
 
-        with TestClient(app) as paired:
+        # A separate cookie jar on the same running service, not another
+        # ASGI lifespan contending for the installation's writer lease.
+        with closing(TestClient(app)) as paired:
             assert paired.get(
                 "/api/v1/control/remote-bridge",
                 headers={"Authorization": f"Bearer {token}"},

@@ -7,10 +7,12 @@ import mimetypes
 import os
 import secrets
 import sqlite3
+import stat as stat_mode
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import homeserver_app_resources, homeserver_app_security, homeserver_apps
+from .private_media_policy import private_media_path, public_file, public_index_item
 
 APP_KEY="vp3.media-server"
 CONTRACT="vp3.media-server.v1"
@@ -49,6 +51,8 @@ def _connect()->sqlite3.Connection:
     path=homeserver_app_resources.sqlite_path(APP_KEY,"media-server.db")
     connection=sqlite3.connect(path,timeout=15)
     connection.row_factory=sqlite3.Row
+    connection.create_function("reserved_media",1,private_media_path,deterministic=True)
+    connection.create_function("public_file",2,public_index_item)
     connection.execute("PRAGMA journal_mode=WAL")
     connection.execute("PRAGMA foreign_keys=ON")
     connection.executescript(
@@ -102,6 +106,18 @@ def _connect()->sqlite3.Connection:
             last_checked_at TEXT,
             FOREIGN KEY(root_id) REFERENCES media_roots(root_id) ON DELETE CASCADE
         );
+        -- Even a restored or stale index cannot authorize package analysis,
+        -- streaming, title previews, playback reports or Brain inputs.
+        CREATE TEMP VIEW ordinary_paths AS
+            SELECT mi.* FROM main.media_items mi JOIN main.media_roots mr USING(root_id)
+            WHERE NOT reserved_media(mr.root_path)
+              AND NOT reserved_media(mi.relative_path)
+              AND NOT reserved_media(mi.file_name)
+              AND NOT reserved_media(mi.extension);
+        CREATE TEMP VIEW public_media_items AS
+            SELECT mi.* FROM ordinary_paths mi JOIN main.media_roots mr USING(root_id)
+            LEFT JOIN main.media_mapped_sources ms USING(root_id)
+            WHERE COALESCE(ms.connected,1)=1 AND public_file(mr.root_path,mi.relative_path);
         """
     )
     return connection
@@ -124,6 +140,8 @@ def _validate_root(path_value:str)->Path:
         resolved=path.resolve(strict=True)
     except (OSError,RuntimeError) as exc:
         raise MediaServerError("Media folder does not exist or cannot be resolved.",404) from exc
+    if private_media_path(path) or private_media_path(resolved):
+        raise MediaServerError("Private archives cannot be used as a media library.",403)
     if not resolved.is_dir() or resolved.is_symlink():
         raise MediaServerError("Media folder must be a real directory and may not be a symbolic link.")
     if resolved.parent==resolved:
@@ -234,12 +252,21 @@ def check_root(root_id:str)->dict[str,Any]:
     return {"contract":CONTRACT,"root":_public_root(row,dict(mapped) if mapped else None)}
 
 
+def retained_audio_ids() -> set[str]:
+    """Retain offline or quarantined playlist associations without exposing metadata."""
+    connection=_connect()
+    try:
+        return {r[0] for r in connection.execute("SELECT media_id FROM media_items WHERE media_type='audio'")}
+    finally:
+        connection.close()
+
+
 def audio_source_records(limit:int=100000)->list[dict[str,Any]]:
     connection=_connect()
     try:
         rows=connection.execute(
             """SELECT mi.media_id,mi.root_id,mi.relative_path,mi.file_name,mi.title,mi.size_bytes,mi.updated_at
-               FROM media_items mi
+               FROM public_media_items mi
                WHERE mi.media_type='audio'
                ORDER BY mi.root_id,mi.relative_path LIMIT ?""",
             (max(1,min(int(limit),MAX_LIBRARY_FILES)),),
@@ -255,7 +282,7 @@ def image_source_records(limit:int=100000)->list[dict[str,Any]]:
         rows=connection.execute(
             """SELECT mi.media_id,mi.root_id,mi.relative_path,mi.file_name,mi.title,mi.mime_type,mi.extension,
                       mi.size_bytes,mi.mtime_ns,mi.created_at,mi.updated_at
-               FROM media_items mi
+               FROM public_media_items mi
                WHERE mi.media_type='image'
                ORDER BY mi.root_id,mi.relative_path LIMIT ?""",
             (max(1,min(int(limit),MAX_LIBRARY_FILES)),),
@@ -272,6 +299,7 @@ def remove_root(root_id:str)->dict[str,Any]:
         if not row:
             raise MediaServerError("Media root not found.",404)
         count=int(connection.execute("SELECT COUNT(*) FROM media_items WHERE root_id=?",(root_id,)).fetchone()[0])
+        connection.execute("DELETE FROM media_settings WHERE setting_key=?", ("scan_count:"+root_id,))
         connection.execute("DELETE FROM media_roots WHERE root_id=?",(root_id,))
         connection.commit()
     finally:
@@ -302,6 +330,8 @@ def roots()->dict[str,Any]:
 
 
 def _kind(path:Path)->str|None:
+    if private_media_path(path):
+        return None
     ext=path.suffix.lower()
     if ext in VIDEO_EXT:
         return "video"
@@ -321,6 +351,14 @@ def _processor_available()->bool:
         return bool(homeserver_media_processor.capability().get("ffmpeg_available"))
     except Exception:
         return False
+
+
+def _library_count(connection):
+    return int(connection.execute("""
+        SELECT (SELECT COUNT(*) FROM public_media_items) + COALESCE(SUM(CAST(s.setting_value AS INTEGER)),0)
+        FROM media_mapped_sources m JOIN media_settings s ON s.setting_key='scan_count:'||m.root_id
+        WHERE m.connected=0 AND CAST(s.setting_value AS INTEGER) BETWEEN 0 AND 100000
+    """).fetchone()[0])
 
 
 def scan(root_id:str="")->dict[str,Any]:
@@ -343,7 +381,7 @@ def scan(root_id:str="")->dict[str,Any]:
         for root_row in rows:
             rid=str(root_row["root_id"])
             root=Path(str(root_row["root_path"])).resolve()
-            connected=bool(root.is_dir() and not root.is_symlink())
+            connected=bool(not private_media_path(root) and root.is_dir() and not root.is_symlink())
             connection.execute(
                 """INSERT INTO media_mapped_sources(root_id,source_kind,computer_name,source_hint,connected,last_checked_at)
                    VALUES (?, 'local_folder','','',?,CURRENT_TIMESTAMP)
@@ -354,9 +392,11 @@ def scan(root_id:str="")->dict[str,Any]:
                 unavailable.append(rid)
                 continue
             touched.append(rid)
+            before = scanned
             for base,dirs,files in os.walk(root,followlinks=False):
                 base_path=Path(base)
-                dirs[:]=[d for d in dirs if not (base_path/d).is_symlink()]
+                dirs[:]=[d for d in dirs if not private_media_path(base_path/d) and not (base_path/d).is_symlink()
+                         and not getattr(base_path/d,"is_junction",lambda: False)()]
                 for name in files:
                     if scanned>=MAX_LIBRARY_FILES:
                         raise MediaServerError("Media library scan reached the 100,000 file safety limit.",413)
@@ -369,11 +409,18 @@ def scan(root_id:str="")->dict[str,Any]:
                         continue
                     try:
                         resolved=path.resolve(strict=True)
-                        if root not in resolved.parents:
+                        if root not in resolved.parents or private_media_path(resolved):
                             skipped+=1
                             continue
                         stat=resolved.stat()
                         rel=resolved.relative_to(root).as_posix()
+                        if stat.st_nlink!=1 or not stat_mode.S_ISREG(stat.st_mode) or not public_file(resolved):
+                            # An ambiguous alias cannot be played or indexed, but
+                            # it is not proof of loss of an earlier catalog item.
+                            connection.execute("UPDATE media_items SET scan_generation=? WHERE root_id=? AND relative_path=?",
+                                               (generation,rid,rel))
+                            skipped+=1
+                            continue
                     except (OSError,RuntimeError,ValueError):
                         skipped+=1
                         continue
@@ -392,9 +439,15 @@ def scan(root_id:str="")->dict[str,Any]:
                     )
                     scanned+=1
                     by_type[kind]+=1
-            connection.execute("DELETE FROM media_items WHERE root_id=? AND scan_generation<>?",(rid,generation))
+            connection.execute("""DELETE FROM media_items WHERE media_id IN
+                (SELECT media_id FROM ordinary_paths WHERE root_id=? AND scan_generation<>?)""",(rid,generation))
+            # A disconnect preserves the last verified count. Never expose an
+            # unverified title to the public player just to retain that count.
+            connection.execute("""INSERT INTO media_settings(setting_key,setting_value)
+                VALUES (?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value""",
+                ("scan_count:"+rid, str(scanned-before)))
         connection.commit()
-        total=int(connection.execute("SELECT COUNT(*) FROM media_items").fetchone()[0])
+        total=_library_count(connection)
     finally:
         connection.close()
     homeserver_app_resources.enforce_sqlite_quota(APP_KEY)
@@ -449,10 +502,10 @@ def library(query:str="",media_type:str="",limit:int=100,offset:int=0)->dict[str
     connection=_connect()
     try:
         rows=connection.execute(
-            "SELECT * FROM media_items"+where+" ORDER BY title COLLATE NOCASE,media_id LIMIT ? OFFSET ?",
+            "SELECT * FROM public_media_items"+where+" ORDER BY title COLLATE NOCASE,media_id LIMIT ? OFFSET ?",
             (*params,bounded,skip),
         ).fetchall()
-        total=int(connection.execute("SELECT COUNT(*) FROM media_items"+where,tuple(params)).fetchone()[0])
+        total=int(connection.execute("SELECT COUNT(*) FROM public_media_items"+where,tuple(params)).fetchone()[0])
     finally:
         connection.close()
     return {
@@ -470,7 +523,7 @@ def item(media_id:str)->dict[str,Any]:
     _ensure_app()
     connection=_connect()
     try:
-        row=connection.execute("SELECT * FROM media_items WHERE media_id=?",(str(media_id),)).fetchone()
+        row=connection.execute("SELECT * FROM public_media_items WHERE media_id=?",(str(media_id),)).fetchone()
         if not row:
             raise MediaServerError("Media item not found.",404)
         playback=connection.execute("SELECT * FROM media_playback WHERE media_id=?",(str(media_id),)).fetchone()
@@ -492,7 +545,7 @@ def resolve_stream(media_id:str)->tuple[Path,str,dict[str,Any]]:
     connection=_connect()
     try:
         row=connection.execute(
-            """SELECT mi.*,mr.root_path,mr.enabled FROM media_items mi
+            """SELECT mi.*,mr.root_path,mr.enabled FROM public_media_items mi
                JOIN media_roots mr ON mr.root_id=mi.root_id WHERE mi.media_id=?""",
             (str(media_id),),
         ).fetchone()
@@ -505,7 +558,8 @@ def resolve_stream(media_id:str)->tuple[Path,str,dict[str,Any]]:
     if rel.is_absolute() or any(part in {"",".."} for part in rel.parts):
         raise MediaServerError("Indexed media path is invalid.",500)
     target=(root/Path(*rel.parts)).resolve()
-    if root not in target.parents or not target.is_file() or target.is_symlink():
+    if (root not in target.parents or not target.is_file() or target.is_symlink()
+            or not public_file(target)):
         raise MediaServerError("Media file is unavailable.",404)
     stat=target.stat()
     if int(stat.st_size)!=int(row["size_bytes"]) or int(stat.st_mtime_ns)!=int(row["mtime_ns"]):
@@ -515,6 +569,8 @@ def resolve_stream(media_id:str)->tuple[Path,str,dict[str,Any]]:
 
 def media_id_for_path(path_value:str|Path,*,rescan:bool=True)->str|None:
     target=Path(path_value).resolve()
+    if private_media_path(path_value) or not public_file(target):
+        return None
     connection=_connect()
     try:
         roots=connection.execute("SELECT root_id,root_path,enabled FROM media_roots WHERE enabled=1").fetchall()
@@ -532,7 +588,7 @@ def media_id_for_path(path_value:str|Path,*,rescan:bool=True)->str|None:
             connection=_connect()
             try:
                 found=connection.execute(
-                    "SELECT media_id FROM media_items WHERE root_id=? AND relative_path=?",
+                    "SELECT media_id FROM public_media_items WHERE root_id=? AND relative_path=?",
                     (str(row["root_id"]),rel),
                 ).fetchone()
             finally:
@@ -558,7 +614,7 @@ def update_playback(media_id:str,position_seconds:float,duration_seconds:float=0
     duration=max(0.0,float(duration_seconds))
     connection=_connect()
     try:
-        exists=connection.execute("SELECT 1 FROM media_items WHERE media_id=?",(str(media_id),)).fetchone()
+        exists=connection.execute("SELECT 1 FROM public_media_items WHERE media_id=?",(str(media_id),)).fetchone()
         if not exists:
             raise MediaServerError("Media item not found.",404)
         connection.execute(
@@ -676,12 +732,12 @@ def status()->dict[str,Any]:
     app=_ensure_app()
     connection=_connect()
     try:
-        counts={row["media_type"]:int(row["c"]) for row in connection.execute("SELECT media_type,COUNT(*) c FROM media_items GROUP BY media_type").fetchall()}
-        total=int(connection.execute("SELECT COUNT(*) FROM media_items").fetchone()[0])
+        counts={row["media_type"]:int(row["c"]) for row in connection.execute("SELECT media_type,COUNT(*) c FROM public_media_items GROUP BY media_type").fetchall()}
+        total=_library_count(connection)
         roots_count=int(connection.execute("SELECT COUNT(*) FROM media_roots WHERE enabled=1").fetchone()[0])
         recent=[dict(row) for row in connection.execute(
             """SELECT mi.media_id,mi.title,mp.position_seconds,mp.duration_seconds,mp.completed,mp.updated_at
-               FROM media_playback mp JOIN media_items mi ON mi.media_id=mp.media_id
+               FROM media_playback mp JOIN public_media_items mi ON mi.media_id=mp.media_id
                ORDER BY mp.updated_at DESC LIMIT 12"""
         ).fetchall()]
     finally:

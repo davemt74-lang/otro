@@ -7,6 +7,8 @@ import wave
 from dataclasses import dataclass
 from typing import Any
 
+from .owned_music_r7 import player as _owned
+
 AUDIO_RUNTIME_VERSION = "v0.30"
 SAMPLE_RATE = 16000
 CHANNELS = 1
@@ -98,6 +100,29 @@ def output_status() -> dict[str, Any]:
 class DeviceAudio:
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self._capture_guard = threading.RLock()
+        self._init_streams()
+
+    def _begin(self, action, *args):
+        with self._capture_guard:
+            if self._capture_stream is not None:
+                raise DeviceAudioError("Microphone capture is already active.")
+            try:
+                _owned.hold(self)
+                action(*args)
+            except Exception:
+                _owned.release(self)
+                raise
+
+    def _end(self, action):
+        with self._capture_guard:
+            try:
+                return action()
+            finally:
+                if self._capture_stream is None:
+                    _owned.release(self)
+
+    def _init_streams(self):
         self._capture_stream: Any = None
         self._capture_chunks: list[bytes] = []
         self._capture_bytes = 0
@@ -108,6 +133,9 @@ class DeviceAudio:
         self._playing = False
 
     def start_capture(self) -> None:
+        return self._begin(self._start_capture)
+
+    def _start_capture(self) -> None:
         with self._lock:
             if self._capture_stream is not None:
                 raise DeviceAudioError("Microphone capture is already active.")
@@ -159,6 +187,9 @@ class DeviceAudio:
             raise DeviceAudioError("VP3 OS could not open the microphone device.") from exc
 
     def stop_capture(self) -> bytes:
+        return self._end(self._stop_capture)
+
+    def _stop_capture(self) -> bytes:
         with self._lock:
             stream = self._capture_stream
             self._capture_stream = None
@@ -196,6 +227,9 @@ class DeviceAudio:
         return target.getvalue()
 
     def cancel_capture(self) -> None:
+        return self._end(self._cancel_capture)
+
+    def _cancel_capture(self) -> None:
         with self._lock:
             stream = self._capture_stream
             self._capture_stream = None
@@ -215,6 +249,9 @@ class DeviceAudio:
                 pass
 
     def start_stream_capture(self, callback) -> None:
+        return self._begin(self._start_stream_capture, callback)
+
+    def _start_stream_capture(self, callback) -> None:
         if not callable(callback):
             raise DeviceAudioError("Streaming microphone callback must be callable.")
         with self._lock:
@@ -266,6 +303,9 @@ class DeviceAudio:
             raise DeviceAudioError("VP3 OS could not open the microphone device.") from exc
 
     def stop_stream_capture(self) -> None:
+        return self._end(self._stop_stream_capture)
+
+    def _stop_stream_capture(self) -> None:
         with self._lock:
             if self._capture_mode != "stream":
                 raise DeviceAudioError("Streaming microphone capture is not active.")
@@ -284,6 +324,13 @@ class DeviceAudio:
                 pass
 
     def play_wav(self, audio: bytes) -> None:
+        _owned.voice(True)
+        try:
+            self._play_wav(audio)
+        finally:
+            _owned.voice(False)
+
+    def _play_wav(self, audio: bytes) -> None:
         if not audio:
             raise DeviceAudioError("Playback audio is empty.")
         try:

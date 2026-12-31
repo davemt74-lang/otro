@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>System Health · HomeServer</title>
+  <link rel="stylesheet" href="/assets/system-health-r7.css">
+  <link rel="stylesheet" href="/assets/phone-receiver-r7.css">
+  <script src="/assets/phone-evidence-r7.js" defer></script>
+  <script src="/assets/phone-peer-r7.js" defer></script>
+  <script src="/assets/phone-receiver-r7.js" defer></script>
+  <script src="/assets/system-health-r7.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <a href="/system">‹ &nbsp; Setup &amp; Diagnostics</a>
+      <span>Local owner &nbsp;·&nbsp; Read only</span>
+    </header>
+    <div class="heading">
+      <div>
+        <h1>System Health</h1>
+        <p>Quick Check reads the latest local observations. It never starts a repair or turns on your camera or microphone.</p>
+      </div>
+      <button type="button" id="check" disabled>Quick Check</button>
+    </div>
+    <section class="summary" aria-labelledby="headline">
+      <div role="status" aria-live="polite" aria-atomic="true">
+        <h2 id="headline">Waiting for a local report</h2>
+        <p id="advice">Keep your original files until protection can be verified.</p>
+      </div>
+      <div class="checked">
+        Last observation
+        <strong id="observed">Unknown</strong>
+        <span id="refresh">Checks every 5 seconds while open</span>
+      </div>
+    </section>
+    <section id="phoneTest" aria-labelledby="phoneTitle">
+      <div class="phone-line">
+        <div>
+          <h2 id="phoneTitle">Connected phone</h2>
+          <p>Check the camera, microphone or both over a direct encrypted connection. No USB webcam required.</p>
+        </div>
+        <button type="button" id="findPhones" disabled>Find phones</button>
+      </div>
+      <div id="phoneOptions" hidden>
+        <div class="phone-line">
+          <label>Source phone<select id="phoneSource"></select></label>
+          <label>Camera<select id="phoneLens">
+            <option value="">Off</option><option value="environment">Rear</option><option value="user">Front</option>
+          </select></label>
+          <label class="mic"><input type="checkbox" id="phoneMic"> Request microphone</label>
+          <button id="phoneInvite" type="button" disabled>Request test</button>
+        </div>
+        <p id="phoneDestination"></p>
+      </div>
+      <div id="phoneReview" hidden>
+        <p>On the selected phone, open Phone settings → Connection health → Test camera &amp; microphone. Enter this one-time key, review the destination and approve each input.</p>
+        <strong id="phoneKey"></strong>
+      </div>
+      <div class="phone-line">
+        <p id="phoneStatus" role="status">Camera and microphone off. Check storage before starting.</p>
+        <button id="phoneStop" type="button" hidden>Stop test</button>
+      </div>
+      <div id="phoneReadings" hidden>
+        <video id="phonePicture" playsinline muted disablepictureinpicture disableremoteplayback hidden></video>
+        <div>
+          <h3>Camera <span id="phoneCameraState">Not tested</span></h3>
+          <p id="phoneCameraDetail"></p>
+          <h3>Microphone <span id="phoneMicState">Not tested</span></h3>
+          <p id="phoneMicDetail"></p>
+          <p id="phoneSync">Sync unverified</p>
+        </div>
+      </div>
+    </section>
+    <div class="grid">
+      <section aria-labelledby="protectionTitle">
+        <h2 id="protectionTitle">Private storage</h2>
+        <dl id="storage"></dl>
+        <p>Matching records in the drive index do not prove the files are intact. A save receipt only covers that change in the enrolled store.</p>
+      </section>
+      <section aria-labelledby="backupTitle">
+        <h2 id="backupTitle">Independent backup</h2>
+        <dl id="backup"></dl>
+        <p>The five-minute target uses the age of the recoverable data. A later verification never resets this clock.</p>
+      </section>
+      <section aria-labelledby="recoveryTitle">
+        <h2 id="recoveryTitle">Recovery evidence</h2>
+        <dl id="recovery"></dl>
+        <p>An isolated read checks saved data. It does not activate a restore or certify physical drive recovery.</p>
+      </section>
+      <section aria-labelledby="resourcesTitle">
+        <h2 id="resourcesTitle">This computer</h2>
+        <p class="warning" id="limits" hidden></p>
+        <dl id="resources"></dl>
+        <p>Available space is for the HomeServer data volume. Keep space for staging and rollback. Drive checks come from your last inspection in Data Protection &amp; Recovery and expire after five minutes.</p>
+      </section>
+    </div>
+    <footer>Keep the source of pending changes. Local-only saves, open recordings and files outside the protected store can be lost if a drive fails.</footer>
+  </main>
+</body>
+</html>

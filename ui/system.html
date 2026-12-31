@@ -6,13 +6,14 @@
   <title>HomeServer Setup & Diagnostics</title>
   <link rel="stylesheet" href="/assets/styles.css">
   <link rel="stylesheet" href="/assets/system.css">
+  <link rel="stylesheet" href="/assets/protection-r7.css">
   <link rel="stylesheet" href="/assets/universal-shell-v220.css">
 </head>
 <body class="system-page">
   <main class="system-shell">
     <header class="system-header">
       <div><p class="eyebrow">LOCAL WINDOWS RUNTIME</p><h1>Setup & Diagnostics</h1><p>Configure the installed HomeServer, verify local health, and control Windows startup without giving paired applications system authority.</p></div>
-      <div class="system-header-actions"><a class="button secondary" href="/welcome">Welcome experience</a><span class="version" id="systemVersion">v0.11.0</span><a class="button secondary" href="/">Back to HomeServer</a></div>
+      <div class="system-header-actions"><a class="button primary" href="/api/v1/control/protection-r7/health">System Health</a><a class="button secondary" href="/welcome">Welcome experience</a><span class="version" id="systemVersion">v0.11.0</span><a class="button secondary" href="/">Back to HomeServer</a></div>
     </header>
 
     <div id="systemFlash" class="system-flash" role="status" aria-live="polite"></div>
@@ -21,6 +22,39 @@
       <div class="section-intro split"><div><p class="eyebrow">FIRST RUN</p><h2>Finish HomeServer setup</h2><p>These steps are recommendations, not cloud-account requirements. You can finish setup even if you do not want Ollama or a paired application yet.</p></div><span class="setup-state" id="setupState">Checking…</span></div>
       <div class="setup-grid" id="setupGrid"></div>
       <div class="setup-footer"><span class="muted">Completing setup only dismisses the first-run flow. It does not enable Agent Tools, write proposals, or app permissions.</span><button class="button primary" id="completeSetup" type="button">Mark setup complete</button></div>
+    </section>
+
+    <section class="system-section" id="protectionR7" aria-labelledby="protectionTitle">
+      <div class="section-intro split">
+        <div><p class="eyebrow">PRIVATE RECORDS · LOCAL OWNER</p><h2 id="protectionTitle">Data Protection &amp; Recovery</h2></div>
+        <button class="button secondary" type="button" data-check="status">Refresh</button>
+      </div>
+      <div class="protection-summary">
+        <div><span id="protectionLevel">Selected level unknown</span><h3 id="protectionState">Unknown</h3></div>
+        <p id="protectionNext">Waiting for current storage evidence.</p>
+      </div>
+      <div class="protection-details">
+        <article><h3>Storage</h3><dl id="protectionStorage"></dl></article>
+        <article><h3>Recovery points</h3><dl id="protectionHistory"></dl></article>
+        <article><h3>Restore readiness</h3><dl id="protectionRestore"></dl></article>
+      </div>
+      <p class="protection-note">A connected device or a backup ZIP alone cannot prove single-drive protection. Keep originals until a verified independent copy is available.</p>
+      <div class="protection-actions">
+        <button class="button primary" type="button" data-check="inspect" disabled>Protect my data</button>
+        <button class="button secondary" type="button" data-check="backup" disabled>Back up now</button>
+        <button class="button secondary" type="button" data-check="verify" disabled>Verify recovery</button>
+        <button class="button secondary" type="button" data-check="preview" disabled>Restore HomeServer</button>
+        <button class="button secondary" type="button" data-check="replace" disabled>Replace drive</button>
+      </div>
+      <p id="protectionMessage" role="status" aria-live="polite"></p>
+      <div id="protectionReview" hidden>
+        <h3 id="protectionReviewTitle"></h3>
+        <p id="protectionReviewText"></p>
+        <div id="protectionDrive" hidden>
+          <label>Drive to inspect <select id="protectionLetter"><option value="">Select a drive</option></select></label>
+          <button class="button secondary" type="button" data-check="drive" disabled>Inspect drive</button>
+        </div>
+      </div>
     </section>
 
     <section class="system-section">
@@ -161,6 +195,7 @@
     </section>
   </main>
   <script src="/assets/system.js" defer></script>
+  <script src="/assets/protection-r7.js" defer></script>
   <script src="/assets/universal-shell-v220.js?v=eyes-v1346" data-homeserver-universal-shell="v2.2" defer></script>
   <script src="/assets/agent-brain-drawer.js?v=a5c8" defer></script>
 </body>

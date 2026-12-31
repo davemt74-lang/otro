@@ -353,7 +353,8 @@ def build_registry(identity: dict[str, Any]) -> dict[str, Any]:
             ["transcription.shared.list","transcription.shared.fetch"]
             if str(identity.get("app_key") or "")=="vp3" and "knowledge.search" in permissions
             else []
-        ))),
+        ) + (["worker.submit","worker.status"] if identity.get("app_key")=="vp3"
+             and "agent.chat" in permissions else []))),
         "counts": {
             "tools": len(tools_inventory),
             "available_tools": sum(1 for item in tools_inventory if item["available"]),

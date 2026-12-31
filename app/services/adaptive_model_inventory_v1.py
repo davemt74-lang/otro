@@ -74,4 +74,8 @@ def collect_inventory() -> dict:
         discovered = providers.discover_ollama_models(provider["base_url"])
     except providers.ProviderError:
         return inventory_snapshot(provider)
-    return inventory_snapshot(provider, discovered)
+    snapshot=inventory_snapshot(provider, discovered)
+    if snapshot["models"] and discovered.get("base_url")==provider["base_url"]:
+        from .local_executor_r7 import selectable
+        snapshot["chat_selection_v1"]=selectable(provider,snapshot["models"])
+    return snapshot

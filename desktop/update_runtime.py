@@ -65,6 +65,7 @@ def _record_launch_failure(payload: dict | None, reason: str) -> None:
             json.dumps(
                 {
                     "status": "failed",
+                    "operation": payload.get("operation"),
                     "reason": str(reason or "update_helper_launch_failed")[:500],
                 },
                 sort_keys=True,
@@ -106,6 +107,12 @@ def spawn_pending_update() -> bool:
         return False
 
     apply_dir = installer.parent
+    try:
+        from app.services.upgrade_recovery_r7 import prepare
+        payload = prepare(payload, apply_dir)
+    except Exception:
+        _record_launch_failure(_read_pending() or payload, "apply_checkpoint_unverified")
+        return False
     result_path = apply_dir / "update-result.json"
     script_path = apply_dir / "apply-update.ps1"
     script = r'''
@@ -114,6 +121,10 @@ param(
     [Parameter(Mandatory=$true)][string]$InstallDir,
     [Parameter(Mandatory=$true)][string]$TargetExe,
     [Parameter(Mandatory=$true)][string]$RollbackExe,
+    [Parameter(Mandatory=$true)][string]$Operation,
+    [Parameter(Mandatory=$true)][string]$PreviousHash,
+    [Parameter(Mandatory=$true)][string]$BuildHash,
+    [Parameter(Mandatory=$true)][string]$ExpectedVersion,
     [Parameter(Mandatory=$true)][string]$ResultPath
 )
 
@@ -121,21 +132,26 @@ $ErrorActionPreference = 'Stop'
 
 function Write-UpdateResult([string]$status, [string]$reason) {
     $payload = @{
+        operation = $Operation
         status = $status
         reason = $reason
         completed_at = [DateTime]::UtcNow.ToString('o')
     } | ConvertTo-Json -Compress
-    [System.IO.File]::WriteAllText($ResultPath, $payload, [System.Text.UTF8Encoding]::new($false))
+    $temp = "$ResultPath.$Operation.tmp"
+    [System.IO.File]::WriteAllText($temp, $payload, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::Move($temp, $ResultPath)
 }
 
-function Stop-TargetProcess {
-    try {
-        Get-CimInstance Win32_Process | Where-Object {
-            $_.ExecutablePath -and ([System.IO.Path]::GetFullPath($_.ExecutablePath) -eq [System.IO.Path]::GetFullPath($TargetExe))
-        } | ForEach-Object {
-            Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
-        }
-    } catch {}
+$decision = Join-Path (Split-Path -Parent $ResultPath) 'commit.json'
+function Restore-PreviousBuild {
+    if (Test-Path -LiteralPath $decision) { throw 'committed_build_preserved' }
+    if ((Get-FileHash -LiteralPath $RollbackExe -Algorithm SHA256).Hash -ne $PreviousHash) {
+        throw 'previous_build_changed'
+    }
+    Copy-Item -LiteralPath $RollbackExe -Destination $TargetExe -Force
+    if ((Get-FileHash -LiteralPath $TargetExe -Algorithm SHA256).Hash -ne $PreviousHash) {
+        throw 'previous_build_copy_incomplete'
+    }
 }
 
 Start-Sleep -Milliseconds 900
@@ -155,7 +171,7 @@ try {
     }
 } catch {
     try {
-        Copy-Item -LiteralPath $RollbackExe -Destination $TargetExe -Force
+        Restore-PreviousBuild
         Write-UpdateResult 'rolled_back' "installer_failed:$($_.Exception.Message)"
         Start-Process -FilePath $TargetExe | Out-Null
     } catch {
@@ -165,10 +181,13 @@ try {
 }
 
 try {
-    Start-Process -FilePath $TargetExe | Out-Null
+    if ((Get-FileHash -LiteralPath $TargetExe -Algorithm SHA256).Hash -ne $BuildHash) {
+        throw 'installed_build_changed'
+    }
+    $candidate = Start-Process -FilePath $TargetExe -PassThru
 } catch {
     try {
-        Copy-Item -LiteralPath $RollbackExe -Destination $TargetExe -Force
+        Restore-PreviousBuild
         Write-UpdateResult 'rolled_back' 'new_binary_launch_failed'
         Start-Process -FilePath $TargetExe | Out-Null
     } catch {
@@ -182,7 +201,10 @@ for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Milliseconds 500
     try {
         $response = Invoke-RestMethod -Uri 'http://127.0.0.1:4377/api/v1/health' -TimeoutSec 1
-        if ($response.ok -eq $true -and $response.recovery -ne $true) {
+        $commit = Get-Content -LiteralPath $decision -Raw | ConvertFrom-Json
+        if ($response.ok -eq $true -and $response.recovery -ne $true -and
+            $response.version -eq $ExpectedVersion -and $response.build_id -eq $BuildHash -and
+            $commit.operation -eq $Operation -and $commit.build -eq $BuildHash) {
             $healthy = $true
             break
         }
@@ -194,19 +216,28 @@ if ($healthy) {
     exit 0
 }
 
-Stop-TargetProcess
-Start-Sleep -Milliseconds 700
+# Missing health is ambiguous. A committed candidate can only retry reporting.
+if (Test-Path -LiteralPath $decision) { exit 5 }
+if (!$candidate.HasExited) {
+    Stop-Process -InputObject $candidate -ErrorAction Stop
+    if (!$candidate.WaitForExit(10000)) { exit 6 }
+}
+if (Test-Path -LiteralPath $decision) { exit 5 }
 try {
-    Copy-Item -LiteralPath $RollbackExe -Destination $TargetExe -Force
-    Start-Process -FilePath $TargetExe | Out-Null
+    Restore-PreviousBuild
     Write-UpdateResult 'rolled_back' 'new_binary_health_check_failed'
+    Start-Process -FilePath $TargetExe | Out-Null
     exit 3
 } catch {
     Write-UpdateResult 'failed' "health_check_and_binary_rollback_failed:$($_.Exception.Message)"
     exit 4
 }
 '''.strip()
-    script_path.write_text(script, encoding="utf-8")
+    try:
+        script_path.write_text(script, encoding="utf-8")
+    except OSError:
+        _record_launch_failure(payload, "update_helper_write_failed")
+        return False
 
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
@@ -229,6 +260,10 @@ try {
                 str(target),
                 "-RollbackExe",
                 str(rollback),
+                "-Operation", payload["operation"],
+                "-PreviousHash", payload["previous_sha256"],
+                "-BuildHash", payload["target_sha256"],
+                "-ExpectedVersion", payload["version"],
                 "-ResultPath",
                 str(result_path),
             ],

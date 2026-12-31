@@ -16,6 +16,7 @@ from typing import Any
 from ..config import settings
 from ..database import db
 from . import app_scopes
+from .private_media_policy import private_media_path, private_file_prefix, private_record
 from .knowledge import _normalize_text, _replace_chunks
 
 _SOURCE_KEY = re.compile(r"^[A-Za-z0-9._:-]{8,160}$")
@@ -156,6 +157,9 @@ def _asset_intact(asset: dict[str, Any]) -> bool:
             return False
         digest = hashlib.sha256()
         with path.open("rb") as handle:
+            if private_file_prefix(handle.read(64)):
+                return False
+            handle.seek(0)
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(chunk)
         return digest.hexdigest() == str(asset.get("sha256") or "")
@@ -253,6 +257,8 @@ def upsert_external_knowledge(
         raise KnowledgeBackupError("Knowledge kind is required.")
     _assert_kind_scope(identity, kind)
     clean_title = str(title or "").strip()[:240]
+    if private_record({"title": clean_title, "content": content, "metadata": metadata, "source_id": source_key}):
+        raise KnowledgeBackupError("Private packages are not recording inputs.", 403)
     if not clean_title:
         raise KnowledgeBackupError("Knowledge title is required.")
     normalized = _normalize_text(str(content or ""))
@@ -332,6 +338,17 @@ def external_backup_status(identity: dict[str, Any], *, source_key: str) -> dict
     }
 
 
+def _source_revision(row):
+    # Adding another attachment does not change the parent text revision.
+    body = [row[key] for key in ("id","source_path","kind","title","content")]
+    return hashlib.sha256(json.dumps(body,separators=(",",":")).encode()).hexdigest()
+
+
+def _check_upload_revision(row, state):
+    if state.get("source_revision") != _source_revision(row):
+        raise KnowledgeBackupError("Source edited. Keep the original and start a new transfer.", 409)
+
+
 def begin_asset_upload(
     identity: dict[str, Any],
     *,
@@ -354,6 +371,8 @@ def begin_asset_upload(
     size = int(size_bytes or 0)
     if size < 1 or size > MAX_ASSET_BYTES:
         raise KnowledgeBackupError(f"Recording size must be between 1 byte and {MAX_ASSET_BYTES} bytes.", 413)
+    if private_media_path(original_name):
+        raise KnowledgeBackupError("Owner kits are excluded from recording backup.", 403)
     name = _safe_name(original_name, f"{asset_key}{_ALLOWED_MEDIA[media]}")
 
     with _TRANSFER_LOCK:
@@ -373,6 +392,7 @@ def begin_asset_upload(
                     break  # Explicit backup can repair a missing/damaged attachment.
                 raise KnowledgeBackupError("An asset with this key already exists with different content.", 409)
             item_id = int(row["id"])
+            source_revision = _source_revision(row)
 
         pending = []
         for sidecar in _incoming_dir().glob("*.json"):
@@ -386,7 +406,7 @@ def begin_asset_upload(
                 if all(prior.get(k) == v for k, v in {
                     "app_key": app_key, "source_key": source_key, "asset_key": asset_key,
                     "size_bytes": size, "sha256": digest, "item_id": item_id,
-                    "media_type": media,
+                    "media_type": media, "source_revision": source_revision,
                 }.items()):
                     prior_id = str(prior.get("upload_id") or "")
                     _, part, _ = _load_upload(identity, prior_id)
@@ -403,6 +423,7 @@ def begin_asset_upload(
         part_path, sidecar_path = _upload_paths(upload_id)
         state = {
             "upload_id": upload_id,
+            "source_revision": source_revision,
             "app_key": app_key,
             "source_key": source_key,
             "asset_key": asset_key,
@@ -438,6 +459,7 @@ def _load_upload(identity: dict[str, Any], upload_id: str) -> tuple[dict[str, An
         row = _row_for_item(connection, int(state["item_id"]))
         _assert_owned_external_item(row, str(state["app_key"]), str(state["source_key"]))
         _assert_kind_scope(identity, str(row["kind"] or ""))
+        _check_upload_revision(row, state)
     return state, part_path, sidecar_path
 
 
@@ -473,6 +495,9 @@ def commit_asset_upload(identity: dict[str, Any], *, upload_id: str) -> dict[str
             raise KnowledgeBackupError(f"Recording upload is incomplete ({actual_size}/{expected_size} bytes).", 409)
         digest = hashlib.sha256()
         with part_path.open("rb") as handle:
+            if private_file_prefix(handle.read(64)):
+                raise KnowledgeBackupError("Private packages are not recording inputs.", 403)
+            handle.seek(0)
             while True:
                 chunk = handle.read(1024 * 1024)
                 if not chunk:
@@ -495,6 +520,7 @@ def commit_asset_upload(identity: dict[str, Any], *, upload_id: str) -> dict[str
                 row = _row_for_item(connection, int(state["item_id"]))
                 _assert_owned_external_item(row, app_key, source_key)
                 _assert_kind_scope(identity, str(row["kind"] or ""))
+                _check_upload_revision(row, state)
                 metadata = _load_metadata(row)
                 assets = metadata.get("assets") if isinstance(metadata.get("assets"), list) else []
                 for existing in assets:

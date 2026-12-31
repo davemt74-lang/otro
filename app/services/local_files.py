@@ -78,6 +78,8 @@ def _base_query(select_clause: str) -> str:
         FROM knowledge_source_files ksf
         JOIN knowledge_sources ks ON ks.id=ksf.source_id
         JOIN knowledge_items ki ON ki.id=ksf.knowledge_item_id
+            AND SUBSTR(COALESCE(ki.content,''),1,4) NOT IN ('VP3M','VP3B','VP3P','VP3L','VP3U')
+            AND LOWER(ksf.relative_path) NOT LIKE '%.vp3%'
         LEFT JOIN knowledge_collection_items dci ON dci.knowledge_item_id=ki.id
         LEFT JOIN knowledge_collections dc ON dc.id=dci.collection_id
         LEFT JOIN knowledge_collection_sources sci ON sci.source_id=ks.id

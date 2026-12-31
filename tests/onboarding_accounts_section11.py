@@ -58,6 +58,8 @@ with tempfile.TemporaryDirectory(prefix='section11-services-') as work:
     pairing=load(namespace+'.services.pairing','app/services/pairing.py')
     owner_secret=load(namespace+'.services.owner_secret','app/services/owner_secret.py')
     https=load(namespace+'.services.https_bridge_session','app/services/https_bridge_session.py')
+    load(namespace+'.services.runtime_build','app/services/runtime_build.py')
+    release=load(namespace+'.services.linked_release','app/services/linked_release.py')
     remote=types.ModuleType(namespace+'.services.remote_bridge')
     remote.dispatch_remote_request=lambda *args:{'ok':True,'payload':{'version':'2.4'}}
     saves=[]
@@ -99,6 +101,8 @@ with tempfile.TemporaryDirectory(prefix='section11-services-') as work:
         reject(lambda:cloud.redeem_vp3_pairing_token(token))
     assert sent[0]['homeserver_token']==sent[1]['homeserver_token']
     assert sent[0]['recovery_session_token']==sent[1]['recovery_session_token']
+    for request in sent[:2]:
+        assert request['capabilities']=={'version':'2.4','linked_release':release.report()}
     assert https.load_https_session() is not None and cloud._load_pending() is not None
     reject(cloud.clear_pending_pairing)
     assert cloud.has_pending_pairing()

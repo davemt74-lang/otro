@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -77,7 +78,9 @@ with tempfile.TemporaryDirectory(prefix="homeserver-system-") as data_dir:
         assert owner.post("/api/v1/pairing/approve", json={"code": pair_json["code"]}).status_code == 200
         token = pair_json["claim_token"]
 
-        with TestClient(app) as paired_only:
+        # A second cookie jar shares the running server, without starting a second writer.
+        with closing(TestClient(app)) as paired_only:
+            assert not paired_only.cookies
             assert paired_only.get(
                 "/api/v1/control/system",
                 headers={"Authorization": f"Bearer {token}"},

@@ -73,7 +73,8 @@ with tempfile.TemporaryDirectory(prefix="bridge-sqlite-recovery-") as directory:
     secret_before = settings.remote_https_session_path.read_bytes()
     settings_before = bridge.get_bridge_settings()
 
-    def exercise(*, fault_before_dispatch=False, fault_during_dispatch=False, network_failure=False):
+    def exercise(*, fault_before_dispatch=False, fault_during_dispatch=False, network_failure=False,
+                 decision=None, advance=0, accepted=True):
         bridge._RELOAD_EVENT.clear()
         bridge._set_state(running=False, connected=False, stage="stopped", last_error=None)
         worker = bridge.RemoteBridgeWorker()
@@ -118,9 +119,12 @@ with tempfile.TemporaryDirectory(prefix="bridge-sqlite-recovery-") as directory:
                 sent = json.loads(json.dumps(kwargs["json"]))
                 posts.append(sent)
                 if len(posts) == 1:
+                    if decision is not None:
+                        assert sent["approval_deadline_r7"] is True
+                        return Response([dict(decision, bearer_token=local_token)])
                     return Response([{"request_id": "sqlite-ping", "operation": "system.ping",
                                       "payload": {"nonce": "once"}, "bearer_token": local_token}])
-                assert len(actions) == 1, actions
+                assert len(actions) == int(accepted), actions
                 assert len(sent["results"]) == 1, sent
                 if network_failure and not network_failed:
                     network_failed = True
@@ -132,6 +136,8 @@ with tempfile.TemporaryDirectory(prefix="bridge-sqlite-recovery-") as directory:
             nonlocal touched
             touched += 1
             if fault_before_dispatch and touched == 1:
+                if decision is not None:
+                    clock.elapsed += advance
                 raise busy
             return original_touch(app_key)
 
@@ -144,7 +150,11 @@ with tempfile.TemporaryDirectory(prefix="bridge-sqlite-recovery-") as directory:
         def dispatch(operation, payload, token):
             if operation == "capabilities":
                 return {"ok": True, "payload": {"version": "2.4"}}
-            assert operation == "system.ping" and token == local_token
+            if decision is None:
+                assert operation == "system.ping" and token == local_token
+            else:
+                assert operation == decision["operation"] and token == local_token
+                assert payload == {"request_id":"example-decision"}
             assert pairing.authenticate(token)["app_key"] == "vp3"
             actions.append(payload)
             if fault_during_dispatch:
@@ -157,9 +167,11 @@ with tempfile.TemporaryDirectory(prefix="bridge-sqlite-recovery-") as directory:
              patch.object(bridge, "dispatch_remote_request", dispatch), \
              patch.object(bridge.tracky_physical_context, "sync_due", lambda: False):
             worker._run_guarded()
-        assert len(actions) == 1
+        assert len(actions) == int(accepted)
         assert len(posts) == (3 if network_failure else 2)
-        assert posts[-1]["results"][0]["ok"] is not fault_during_dispatch
+        assert posts[-1]["results"][0]["ok"] is (accepted and not fault_during_dispatch)
+        if not accepted:
+            assert posts[-1]["results"][0]["status"] == 400
         if fault_during_dispatch:
             assert posts[-1]["results"][0]["status"] == 503
         if fault_before_dispatch:
@@ -179,6 +191,25 @@ with tempfile.TemporaryDirectory(prefix="bridge-sqlite-recovery-") as directory:
     print("PASS interrupted exchange retains result receipt without replaying completed action")
     exercise(fault_during_dispatch=True)
     print("PASS database failure during action produces a failure receipt without automatic replay")
+
+    class Clock:
+        elapsed = 0
+        def time(self): return 1_800_000_000
+        def monotonic(self): return 1_000.0 + self.elapsed
+
+    clock = Clock()
+    message = {"request_id": "ffffffff-ffff-8fff-afff-ffffffffffff",
+               "operation": "action.approve", "payload": {"request_id": "example-decision"}}
+    with patch.object(bridge, "time", clock):
+        exercise(decision=dict(message, expires_at=clock.time()+120))
+        exercise(decision=dict(message, operation="action.deny", expires_at=clock.time()+120),
+                 fault_before_dispatch=True, advance=120, accepted=False)
+        exercise(decision=dict(message, expires_at=clock.time()), accepted=False)
+        exercise(decision=dict(message, expires_at=clock.time()+121), accepted=False)
+        exercise(decision=dict(message, expires_at="bad", _decision_deadline=99999.0), accepted=False)
+        exercise(decision=message, accepted=False)
+        exercise(decision=dict(message, request_id="ffffffff-ffff-4fff-bfff-ffffffffffff"))
+    print("PASS delayed decisions expire before dispatch across SQLite retries, valid and legacy requests stay compatible")
 
     # Persistent errors back off to 30 seconds and remain interruptible by Stop.
     worker = bridge.RemoteBridgeWorker()

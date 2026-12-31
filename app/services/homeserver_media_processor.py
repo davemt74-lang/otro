@@ -3,6 +3,7 @@ import json, os, secrets, shutil, sqlite3, subprocess, threading, time, uuid
 from pathlib import Path
 from typing import Any
 from . import homeserver_app_resources, homeserver_app_runtime, homeserver_app_security, homeserver_apps, homeserver_media_server, homeserver_media_tools
+from .private_media_policy import private_media_path, public_file
 
 APP_KEY="vp3.media-processor"
 CONTRACT="vp3.media-processor.v1"
@@ -141,7 +142,7 @@ def destinations()->dict[str,Any]:
 def add_destination(path_value:str,label:str="",destination_kind:str="mapped_folder")->dict[str,Any]:
     homeserver_app_security.require_permission(APP_KEY,"files.write")
     root=Path(str(path_value or "")).expanduser().resolve()
-    if not root.is_dir() or root.is_symlink():
+    if private_media_path(root) or not root.is_dir() or root.is_symlink():
       raise MediaProcessorError("Processor destination must be an existing non-symlink folder.")
     kind=str(destination_kind or "mapped_folder")
     if kind not in {"mapped_folder","network_share","local_folder"}:
@@ -198,7 +199,7 @@ def _destination_path(destination_id:str)->tuple[Path,str]:
     if not row:
       raise MediaProcessorError("Processor destination is unavailable.",409)
     root=Path(str(row["root_path"])).resolve()
-    if not root.is_dir() or root.is_symlink():
+    if private_media_path(root) or not root.is_dir() or root.is_symlink():
       raise MediaProcessorError("Processor destination is disconnected.",409)
     kind=str(row["destination_kind"])
     if kind!="app_storage":
@@ -254,7 +255,8 @@ def resolve_derivative(derivative_id:str)->tuple[Path,dict[str,Any]]:
     root,_kind=_destination_path(str(row["destination_id"] or "app-storage"))
     rel=Path(str(row["relative_path"]))
     target=(root/rel).resolve()
-    if root not in target.parents or not target.is_file() or target.is_symlink():
+    if (root not in target.parents or not target.is_file() or target.is_symlink()
+            or not public_file(target)):
         raise MediaProcessorError("Derivative file is unavailable.",404)
     return target,dict(row)
 

@@ -47,6 +47,38 @@ def _database_error_details(exc: sqlite3.OperationalError) -> dict[str, Any]:
 
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_LEGACY_REQUEST = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+_DECISIONS = {"action.approve", "action.deny"}
+_DECISION_TTL_SECONDS = 120
+
+
+def _stamp_decisions(batch: list) -> None:
+    # An accepted poll can live across a storage retry or an entire earlier
+    # batch. Keep a process-local deadline that a wall-clock rollback cannot
+    # extend. Never accept a deadline calculated by another process.
+    for message in batch:
+        if not isinstance(message, dict) or str(message.get("operation", "")).strip().lower() not in _DECISIONS:
+            continue
+        message.pop("_decision_deadline", None)
+        expires = message.get("expires_at")
+        if type(expires) is int and 0 < expires < 253402300800:
+            remaining = expires - time.time()
+            if 0 < remaining <= _DECISION_TTL_SECONDS:
+                message["_decision_deadline"] = time.monotonic() + remaining
+
+
+def _require_fresh_decision(message: dict) -> None:
+    # Earlier Cloud releases used random UUIDv4 request IDs and no envelope
+    # deadline. A new decision must never fall back to that legacy contract.
+    if "expires_at" not in message and _LEGACY_REQUEST.fullmatch(str(message.get("request_id", ""))):
+        return
+    deadline = message.get("_decision_deadline")
+    expires = message.get("expires_at")
+    if not (type(deadline) is float and type(expires) is int
+            and 0 < expires - time.time() <= _DECISION_TTL_SECONDS and time.monotonic() < deadline):
+        raise RemoteBridgeError("Approval deadline expired or unverified. Check the original request.")
+
+
 _TOOL_KEY = re.compile(r"^[a-z0-9._-]{1,80}$")
 _OPAQUE_ID = re.compile(r"^[A-Za-z0-9_-]{8,160}$")
 _EVENT_TYPE = re.compile(r"^[A-Za-z0-9._:-]{1,160}$")
@@ -514,12 +546,27 @@ def dispatch_remote_request(operation: str, payload: dict | None, bearer_token: 
     body = payload if isinstance(payload, dict) else {}
     if _payload_size(body) > settings.max_remote_bridge_message_bytes:
         raise RemoteBridgeError("Remote request payload is too large.")
+    # Older Cloud versions pass the stored exact-model envelope through
+    # unchanged. Never downgrade a damaged envelope to the default route.
+    if op in ("agent.chat", "agent.infer.local") and "_exact_model_r7" in body:
+        inner = body["_exact_model_r7"]
+        key = "chat_model_v1" if op == "agent.chat" else "execution_r7"
+        if (len(body) != 1 or not isinstance(inner, dict) or key not in inner
+                or "_exact_model_r7" in inner):
+            raise RemoteBridgeError("Invalid exact model request.")
+        body = inner
     try:
         token = _require_token(op, bearer_token)
     except RemoteBridgeError as exc:
         if op.startswith('agent.missions.'):
             return {"status": 403, "ok": False, "payload": {"detail": str(exc)}}
         raise
+    if op in ("worker.submit","worker.status"):
+        from .worker_executor_r7 import handle
+        try:
+            return {"status":200,"ok":True,"payload":handle(op,body,token)}
+        except Exception:
+            return {"status":409,"ok":False,"payload":{"detail":"Local preparation could not be confirmed."}}
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     base_url = f"http://{settings.host}:{settings.port}"
 
@@ -1270,13 +1317,45 @@ def dispatch_remote_request(operation: str, payload: dict | None, bearer_token: 
         if op == "pair.status":
             return _local_response(client.post("/api/v1/pairing/status", json=body))
         if op == "agent.chat":
-            return _local_response(client.post("/api/v1/chat", json=body, headers=headers))
+            exact="chat_model_v1" in body
+            if exact:
+                identity=_direct_identity(token,{"agent.chat"})
+                if (identity.get("app_key")!="vp3" or body.get("cloud_allowed") is not False
+                        or not body.get("delegation") or not body.get("chat_model_v1")):
+                    raise RemoteBridgeError("A private VP3 model selection is required.")
+            reply=_local_response(client.post("/api/v1/chat", json=body, headers=headers))
+            if exact and reply["ok"]:
+                current=_direct_identity(token,{"agent.chat"})
+                result=reply["payload"]
+                if (current!=identity or not isinstance(result,dict)
+                        or result.get("chat_model_v1")!=body["chat_model_v1"]
+                        or result.get("model")!=body["chat_model_v1"]
+                        or result.get("provider")!="ollama" or result.get("fallback") is not False):
+                    raise RemoteBridgeError("The selected model was not verified.")
+            return reply
         if op == "federation.registry":
             _direct_identity(token, {"agent.chat"})
             return {"status": 200, "ok": True, "payload": federated_data.registry()}
         if op == "agent.infer.local":
             _direct_identity(token, {"agent.chat"})
             messages = _bounded_remote_messages(body.get("messages"))
+            if "execution_r7" in body:
+                from .local_executor_r7 import Route
+                identity=_direct_identity(token,{"agent.chat"})
+                if identity.get("app_key")!="vp3" or set(body)!={"messages","execution_r7"}:
+                    raise RemoteBridgeError("Private inference requires the current VP3 grant.")
+                try:
+                    route=Route.resolve(body["execution_r7"])
+                    generated=route.generate(messages)
+                    if not generated["content"] or generated["tool_calls"]:
+                        raise providers.ProviderError("Expected a stateless result.")
+                except providers.ProviderError:
+                    return {"status":503,"ok":False,"payload":{"detail":"Requested local inference unavailable."}}
+                if identity!=_direct_identity(token,{"agent.chat"}):
+                    raise RemoteBridgeError("The private inference grant changed.")
+                return {"status":200,"ok":True,"payload":{
+                    "reply":generated["content"],"stateless":True,"tools_enabled":False,
+                    **route.receipt(generated["usage"])}}
             try:
                 generated = providers.generate_ollama(messages)
             except providers.ProviderError as exc:
@@ -1682,6 +1761,8 @@ class RemoteBridgeWorker:
                         with SESSION_LOCK:
                             if self._stop.is_set() or _RELOAD_EVENT.is_set() or not https_session_matches(token):
                                 return
+                            if operation.strip().lower() in _DECISIONS:
+                                _require_fresh_decision(message)
                             result = dispatch_remote_request(
                                 operation,
                                 message.get("payload") if isinstance(message.get("payload"), dict) else {},
@@ -1795,12 +1876,20 @@ class RemoteBridgeWorker:
                 _set_state(feature_sync_error=None)
 
     def _receive_https_exchange(self, client, endpoint, headers, token, capabilities, pending_results) -> None:
+        from .gnm_jobs_r7 import capability as installed_gnm
+        from .linked_release import report as linked_release_report
+        # Missing feature projection leaves identity unknown. GNM reports independently.
+        if capabilities:
+            capabilities = {**capabilities, "linked_release": linked_release_report()}
+        capabilities = {**capabilities, **installed_gnm()}
         response = client.post(
             endpoint,
             headers=headers,
             json={
                 "version": settings.version,
                 "capabilities": capabilities,
+                "approval_deadline_r7": True,
+                "executor_r7": True,
                 "results": pending_results,
             },
         )
@@ -1835,6 +1924,8 @@ class RemoteBridgeWorker:
         if not isinstance(data, dict) or not data.get("ok"):
             raise RemoteBridgeError("VP3 HTTPS relay rejected the exchange.")
 
+        if isinstance(data.get("requests"), list):
+            _stamp_decisions(data["requests"])
         # A successful validated exchange acknowledges previous receipts.
         pending_results.clear()
         self._https_pending_exchange = data

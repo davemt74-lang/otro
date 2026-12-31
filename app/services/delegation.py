@@ -73,7 +73,10 @@ def chat(
     tool_permissions: set[str],
     project_knowledge_r6: dict | None = None,
     knowledge_scope_off_r6: bool = False,
+    chat_model_v1: str | None = None,
 ) -> dict[str, Any]:
+    if chat_model_v1 is not None and (source_app_key != "app:vp3" or cloud_allowed is not False):
+        raise brain.BrainError("Model selection requires private VP3 Agent Chat.", 403)
     text = str(message or "").strip()
     if not text:
         raise brain.BrainError("Message is required.")
@@ -125,7 +128,17 @@ def chat(
     provider_key = str(inference.get("selected_provider") or "unavailable")
     provider_model = str(inference.get("model") or "")
     provider_override: str | None = None
-    if not canonical.cloud_allowed:
+    local_route=None
+    if chat_model_v1 is not None:
+        from .local_executor_r7 import Route
+        if source!="app:vp3" or cloud_allowed or canonical.cloud_allowed:
+            raise brain.BrainError("Exact local selection requires a private VP3 turn.",409)
+        try:
+            local_route=Route.resolve({"provider":"ollama","model":chat_model_v1})
+        except providers.ProviderError as exc:
+            raise brain.BrainError(str(exc),409) from exc
+        provider_key,provider_model,provider_override="ollama",local_route.model,"ollama"
+    elif not canonical.cloud_allowed:
         provider_key, provider_model, provider_override = context_chat._private_inference_route(inference)
     selected_model = (
         provider_model.strip()
@@ -165,6 +178,7 @@ def chat(
             owner=False,
             state=tool_state,
             provider_key=provider_override,
+            **({"local_route":local_route} if local_route else {}),
             **({"scoped_knowledge":True} if r6_active or knowledge_scope_off_r6 else {}),
         )
     except providers.ProviderError as exc:
@@ -318,6 +332,7 @@ def chat(
         "compute_source": actual_compute_source,
         "cloud_tokens_debited": 0,
         "usage": provider_usage,
+        **({"chat_model_v1":local_route.model,**local_route.receipt(provider_usage)} if local_route else {}),
         "run_id": run_id,
         "agent": agent_routing.safe_summary(homeserver_agent),
         "agent_routing_version": agent_routing.AGENT_ROUTING_VERSION,

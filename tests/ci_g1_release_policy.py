@@ -30,6 +30,11 @@ for test in ('vrss_v1.py','vrss_v1_hosting.py','vrss_v2b.py','vrss_v2c.py','vrss
     assert ('python tests/'+test+'\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }') in ci, 'Windows must propagate each VRSS test failure'
 
 assert "Verify binaries, browser certification and source provenance" in ci
+for linked in ('linked_release_v1.py', 'linked_release_producer_v1.py', 'linked_release_bridge_v1.py'):
+    assert 'python tests/'+linked in ci and 'python tests/'+linked in (WORKFLOWS / 'homeserver-v24-release.yml').read_text(), 'Linked-release acceptance remains mandatory'
+assert "$env:HOMESERVER_LINKED_PACKAGED_REQUIRED = '1'" in ci
+assert '$result.linked_initial_verified -ne $true -or $result.linked_restarted_verified -ne $true' in ci, 'Actual frozen identity must qualify before and after restart'
+assert 'scripts/prepare_linked_release_v1.py' in ci and 'scripts/linked_release_evidence_v1.py' in ci
 stonefellow = (WORKFLOWS / "stonefellow-native-84b7.yml").read_text(encoding="utf-8")
 assert "pull_request:" in stonefellow and "push:" in stonefellow
 assert "stonefellow_native_84b7.py" in stonefellow and "windows-latest" in stonefellow

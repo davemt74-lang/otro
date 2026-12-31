@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import sqlite3
+import tempfile
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -204,9 +205,12 @@ def validate_app_data(target_root:Path,database_path:Path,manifest:dict[str,Any]
         }
 
     app_root=target_root/"app-data"
-    connection=sqlite3.connect(database_path)
+    # Staged ZIP entries are single-file snapshots. Validation must neither
+    # replay a sidecar nor write lock files into the verified inventory.
+    connection=sqlite3.connect(database_path.absolute().as_uri()+"?mode=ro&immutable=1",uri=True)
     connection.row_factory=sqlite3.Row
     try:
+        connection.execute("PRAGMA trusted_schema=OFF")
         table=connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='homeserver_apps'"
         ).fetchone()
@@ -236,9 +240,12 @@ def validate_app_data(target_root:Path,database_path:Path,manifest:dict[str,Any]
                 files+=1
                 total+=path.stat().st_size
                 rel=path.relative_to(app_dir)
-                if rel.parts and rel.parts[0]=="sqlite" and path.suffix.lower()==".db":
+                if rel.parts and rel.parts[0].casefold()=="sqlite":
+                    if rel.parts[0]!="sqlite" or len(rel.parts)!=2 or path.suffix.lower()!=".db":
+                        raise BackupProtectionError("Backup app SQLite data contains a sidecar or unexpected file.")
                     try:
-                        connection=sqlite3.connect(path)
+                        connection=sqlite3.connect(path.absolute().as_uri()+"?mode=ro&immutable=1",uri=True)
+                        connection.execute("PRAGMA trusted_schema=OFF")
                         quick=[str(row[0]) for row in connection.execute("PRAGMA quick_check").fetchall()]
                     except sqlite3.DatabaseError as exc:
                         raise BackupProtectionError("Backup contains an invalid app SQLite database.") from exc
@@ -271,72 +278,24 @@ def validate_app_data(target_root:Path,database_path:Path,manifest:dict[str,Any]
     }
 
 
-def prepare_app_data_restore(pending:Path,token:str)->dict[str,Any]:
-    staged=pending/"app-data"
-    target=settings.data_dir/"app-data"
-    try:
-        manifest=json.loads((pending/"manifest.json").read_text(encoding="utf-8"))
-    except (OSError,UnicodeDecodeError,json.JSONDecodeError) as exc:
-        raise BackupProtectionError("Pending restore manifest is unavailable for app-data preparation.") from exc
-    coverage=manifest.get("coverage") if isinstance(manifest.get("coverage"),dict) else {}
-    included=int(manifest.get("format_version") or 1)>=2 and bool(coverage.get("app_data"))
-    if not included:
-        return {"included":False,"new":None,"old":None,"target":target,"had_target":target.exists()}
-    if not staged.is_dir():
-        staged.mkdir(parents=True,exist_ok=True)
-    new=settings.data_dir/f".app-data-restore-new-{token}"
-    old=settings.data_dir/f".app-data-restore-old-{token}"
-    shutil.copytree(staged,new,symlinks=False)
-    return {"included":True,"new":new,"old":old,"target":target,"had_target":target.exists()}
-
-
-def swap_app_data(state:dict[str,Any])->None:
-    if not state.get("included"):
-        return
-    target:Path=state["target"]
-    new:Path=state["new"]
-    old:Path=state["old"]
-    if target.exists():
-        os.replace(target,old)
-    os.replace(new,target)
-    state["swapped"]=True
-
-
-def rollback_app_data(state:dict[str,Any])->None:
-    if not state.get("included"):
-        return
-    target:Path=state["target"]
-    old:Path=state["old"]
-    if state.get("swapped") and target.exists():
-        shutil.rmtree(target,ignore_errors=True)
-    if old.exists():
-        os.replace(old,target)
-    elif not state.get("had_target"):
-        shutil.rmtree(target,ignore_errors=True)
-
-
-def finalize_app_data(state:dict[str,Any])->None:
-    if not state.get("included"):
-        return
-    new:Path=state["new"]
-    old:Path=state["old"]
-    shutil.rmtree(new,ignore_errors=True)
-    shutil.rmtree(old,ignore_errors=True)
-
-
-def invalidate_restored_sessions()->int:
-    with db() as connection:
-        exists=connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='homeserver_member_sessions'"
-        ).fetchone()
-        if not exists:
-            return 0
-        count=int(connection.execute("SELECT COUNT(*) FROM homeserver_member_sessions").fetchone()[0])
-        connection.execute("DELETE FROM homeserver_member_sessions")
-    return count
+_pruning = threading.Lock()
 
 
 def prune_backups(items:list[dict[str,Any]],delete_callback,*,protect_name:str="")->dict[str,Any]:
+    with _pruning:
+        return _prune_verified(items, delete_callback, protect_name)
+
+
+def _prune_verified(items, delete_callback, protect_name):
+    from . import backups
+
+    def fingerprint(name):
+        path = backups.backup_path(name)
+        info = backups._local_stat(path)
+        if info.st_nlink != 1:
+            raise backups.BackupError("Retention requires an independent regular archive.")
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
     rules=policy()
     groups={
         "manual":rules["retain_manual"],
@@ -344,16 +303,37 @@ def prune_backups(items:list[dict[str,Any]],delete_callback,*,protect_name:str="
         "pre-restore":rules["retain_pre_restore"],
     }
     deleted:list[str]=[]
+    held:list[str]=[]
     for reason,retain in groups.items():
         matching=[item for item in items if not item.get("invalid") and str(item.get("reason") or "")==reason]
-        matching.sort(key=lambda row:str(row.get("created_at") or ""),reverse=True)
-        for item in matching[int(retain):]:
-            name=str(item.get("name") or "")
-            if not name or name==protect_name:
-                continue
-            delete_callback(name)
-            deleted.append(name)
-    return {"deleted":deleted,"deleted_count":len(deleted)}
+        matching.sort(key=lambda row:(str(row.get("created_at") or ""), row["name"]==protect_name),reverse=True)
+        if len(matching) <= retain:
+            continue
+        # A readable inventory does not prove a restorable payload. This
+        # also applies to an unrelated group's scheduled or manual cleanup.
+        try:
+            if retain < 1:
+                raise backups.BackupError("Refusing to remove the last backup.")
+            keep = matching[:retain]
+            versions = {row["name"]:fingerprint(row["name"]) for row in matching}
+            if len(versions) != len(matching):
+                raise backups.BackupError("Duplicate retention entry.")
+            for row in keep:
+                with tempfile.TemporaryDirectory(prefix="retention-", dir=settings.data_dir) as scratch:
+                    verified = backups._extract_and_validate_archive(backups.backup_path(row["name"]), Path(scratch))
+                    if verified["manifest"].get("reason", "manual") != reason:
+                        raise backups.BackupError("Backup category changed.")
+            for row in matching[retain:]:
+                name = row["name"]
+                if name == protect_name:
+                    continue
+                if any(fingerprint(item["name"]) != versions[item["name"]] for item in [*keep, row]):
+                    raise backups.BackupError("Archive changed during retention.")
+                delete_callback(name)
+                deleted.append(name)
+        except (OSError, backups.BackupError, BackupProtectionError):
+            held.append(reason)
+    return {"deleted":deleted,"deleted_count":len(deleted),"held":held}
 
 
 def health(backups:list[dict[str,Any]],last_restore:dict[str,Any]|None,pending_restore:dict[str,Any]|None)->dict[str,Any]:

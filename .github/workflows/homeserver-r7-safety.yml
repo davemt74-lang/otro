@@ -1,0 +1,154 @@
+name: HomeServer R7 startup and restore
+on:
+  push:
+    branches: [codex/homeserver-r7-phase1, codex/vp3-player-phases-9-10, codex/vp3-integration-stages-1-2]
+  pull_request:
+    paths:
+      - 'app/services/restore*.py'
+      - 'app/services/backup*.py'
+      - 'app/services/schema_readiness.py'
+      - 'desktop/launcher.py'
+      - 'desktop/bootstrap.py'
+      - 'desktop/inventory.py'
+      - 'desktop/single_instance.py'
+      - 'desktop/supervision.py'
+      - 'desktop/storage_qualification.py'
+      - 'app/services/owner_secret.py'
+      - 'app/services/component_packages.py'
+      - 'app/services/device_rollout.py'
+      - 'contracts/vision/**'
+      - 'scripts/check_vision_dependencies.py'
+      - 'app/main.py'
+      - 'app/bridge.py'
+      - 'app/private_storage_api.py'
+      - 'app/protection_api_r7.py'
+      - 'app/services/protection_r7.py'
+      - 'app/services/remote_bridge.py'
+      - 'app/services/verified_transfer_r7.py'
+      - 'app/services/music_recovery_r7.py'
+      - 'app/services/gnm_*'
+      - 'app/gnm_api_r7.py'
+      - 'app/services/workload_r7.py'
+      - 'app/services/*executor_r7.py'
+      - 'app/services/vp3_*_r7.py'
+      - 'app/services/owned_music_r7.py'
+      - 'app/services/owned_history_r7.py'
+      - 'tools/owned_music_release_r7.py'
+      - 'app/owned_music_api_r7.py'
+      - 'ui/gnm-r7.js'
+      - 'ui/owned-music-r7.*'
+      - 'app/services/upgrade_recovery_r7.py'
+      - 'app/services/local_app*.py'
+      - 'app/services/vp3_scheduling_connector.py'
+      - 'desktop/update_runtime.py'
+      - 'private-client-r7/**'
+      - 'ui/protection-r7.*'
+      - 'app/services/private_*.py'
+      - 'app/services/workspace_sync*.py'
+      - 'app/services/homeserver_media*.py'
+      - 'app/services/knowledge*.py'
+      - 'app/local_voice_api.py'
+      - 'tests/*_r7.py'
+      - 'tests/*_r7.mjs'
+      - 'scripts/check_r7_recovery.py'
+      - 'scripts/check_r7_qualification.py'
+      - 'scripts/verify_recovery_r7.py'
+      - 'app/backups_api.py'
+      - 'scripts/private_checkpoints_r7.py'
+      - 'scripts/prepare_recovery_python.py'
+      - 'tests/restore*.py'
+      - 'tests/packaged_restore_r7.py'
+      - 'HomeServer.spec'
+      - '.github/workflows/homeserver-r7-safety.yml'
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [source, package, browser, gnm, qualification]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify and stage private Windows SQLite
+        run: python scripts/prepare_recovery_python.py
+      - run: python -m pip install -r requirements.txt
+      - name: Run isolated recovery and pairing regressions
+        if: matrix.suite == 'source'
+        run: python scripts/check_r7_recovery.py
+      - name: Check archive limits, independent recovery evidence, reader and continuity
+        if: matrix.suite == 'qualification'
+        run: |
+          python tests/private_recovery_files_r7.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check_r7_qualification.py
+      - name: Check private display and owner controls with synthetic records
+        if: matrix.suite == 'browser'
+        # The private-store fixture redirects the Windows user profile.
+        # Keep the disposable browser installation outside both profiles.
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/r7-browsers
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --ignore-scripts --package-lock=false playwright@1.58.0
+          python -m playwright install chromium
+          node tests/protection_ui_r7.mjs
+          node tests/gnm_install_ui_r7.mjs
+          node tests/private_client_ui_r7.mjs
+          python tests/private_display_r7.py
+          python tests/private_flow_r7.py
+          python tests/owned_music_browser_r7.py
+      - name: Test pinned GNM install and offline CPU work with a disposable profile
+        if: matrix.suite == 'gnm'
+        run: python -B tests/gnm_windows_r7.py
+      - name: Assemble a disposable Windows binary
+        if: matrix.suite == 'package'
+        run: python -m PyInstaller --clean --noconfirm HomeServer.spec
+      - name: Verify the packaged inventory, restore, restart and owner access
+        if: matrix.suite == 'package'
+        run: python tests/packaged_restore_r7.py dist/HomeServer.exe
+
+  gnm-likeness:
+    # Explicit qualification only. Routine pushes do not pull a multi-GB pack.
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[verify-likeness]')
+    runs-on: windows-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/prepare_recovery_python.py
+      - run: python -m pip install -r requirements.txt
+      - name: Verify synthetic CPU likeness inside the pinned private worker
+        run: python -B tests/gnm_windows_r7.py --likeness
+
+  media-sustained:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[verify-media]')
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify and stage private Windows SQLite
+        run: python scripts/prepare_recovery_python.py
+      - run: python -m pip install -r requirements.txt
+      - name: Exercise timed playback, voice, workload and drive loss for 15 minutes
+        env:
+          OPENBLAS_NUM_THREADS: '1'
+          OMP_NUM_THREADS: '1'
+        run: python -B tests/owned_music_sustained_r7.py

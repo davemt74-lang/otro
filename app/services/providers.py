@@ -91,7 +91,10 @@ def discover_ollama_models(base_url: str | None = None) -> dict:
         raise ProviderError(f"Ollama is not reachable at {url}.") from exc
 
     models: list[str] = []
-    for item in payload.get("models", []) if isinstance(payload, dict) else []:
+    rows = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise ProviderError("Ollama returned an invalid model list.")
+    for item in rows:
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or item.get("model") or "").strip()
@@ -288,6 +291,7 @@ def _generate_ollama_step(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None,
     cancellation_token: CancellationToken | None = None,
+    *, exact_local: bool = False,
 ) -> dict[str, Any]:
     url = normalize_loopback_url(provider["base_url"])
     request_body: dict[str, Any] = {
@@ -324,6 +328,12 @@ def _generate_ollama_step(
     message = payload.get("message") if isinstance(payload, dict) else None
     if not isinstance(message, dict):
         raise ProviderError("Ollama returned an invalid chat response.")
+    if exact_local:
+        from .local_executor_r7 import local, require
+        require(local(payload) and payload.get("model")==model and payload.get("done") is True
+                and message.get("role")=="assistant" and not payload.get("error")
+                and all(type(payload.get(k)) is int and 0<=payload[k]<=2**31-1
+                        for k in ("prompt_eval_count","eval_count")))
     content = str(message.get("content") or "").strip()
     tool_calls = _normalize_ollama_tool_calls(message)
     if not content and not tool_calls:

@@ -17,7 +17,6 @@ with tempfile.TemporaryDirectory(prefix="hs-live-cert-v501-") as data:
     assert cert.catalog()["automatic_execution"] is False
     assert cert.catalog()["raw_media_retained"] is False
     assert len(cert.catalog()["tests"])==7
-    assert inventory.inventory()["certified_end_to_end"] is False
 
     # Must not access a single live device before explicit owner consent.
     with patch.object(cert,"_run_named",side_effect=AssertionError("unexpected hardware access")):
@@ -109,6 +108,8 @@ with tempfile.TemporaryDirectory(prefix="hs-live-cert-v501-") as data:
     # A run is serialized, validates privacy and saves only allowlisted metrics.
     with TestClient(app) as client:
         scheduler.stop()
+        # Inventory reads saved voice settings. Let startup initialize the disposable database first.
+        assert inventory.inventory()["certified_end_to_end"] is False
         assert client.get("/api/v1/control/runtime-certification").status_code==401
         assert client.post("/api/v1/control/runtime-certification/run",json={
             "test_key":"microphone_capture","consent":True,"physical_capture_ack":True,
