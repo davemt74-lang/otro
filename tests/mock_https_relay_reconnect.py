@@ -22,6 +22,8 @@ state = {
     "ping_verified": False,
     "shared_verified": False,
     "workspace_failures": 0,
+    "linked_initial_verified": False,
+    "linked_restarted_verified": False,
 }
 
 
@@ -86,6 +88,19 @@ class Handler(BaseHTTPRequestHandler):
                 raise AssertionError("unexpected HomeServer version")
             if not isinstance(payload.get("capabilities"), dict):
                 raise AssertionError("capabilities were not advertised")
+
+            expected_linked = config.get("linked_expected")
+            if expected_linked:
+                reported = payload["capabilities"].get("linked_release")
+                if not isinstance(reported, dict) or reported.get("state") != "reported" or reported.get("mode") != "frozen":
+                    raise AssertionError("Packaged build did not report its embedded frozen release identity")
+                for field in ("identity", "protocols", "running_build_sha256"):
+                    if reported.get(field) != expected_linked[field]:
+                        raise AssertionError("Packaged release identity, protocols or running binary digest differ from the certified distribution")
+                if reported.get("signature_verified") is not False or reported.get("runtime_health_verified") is not False:
+                    raise AssertionError("Packaged report invented signature or health certification")
+                if reported.get("schema_version") == expected_linked["schema_version"]:
+                    state["linked_restarted_verified" if restart_flag.is_file() else "linked_initial_verified"] = True
 
             results = payload.get("results") if isinstance(payload.get("results"), list) else []
             state["polls"] += 1
@@ -179,6 +194,8 @@ class Handler(BaseHTTPRequestHandler):
                             "device_id": state["device_id"],
                             "polls": state["polls"],
                             "workspace_failures": state["workspace_failures"],
+                            "linked_initial_verified": state["linked_initial_verified"],
+                            "linked_restarted_verified": state["linked_restarted_verified"],
                         }
                     )
 

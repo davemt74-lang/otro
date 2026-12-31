@@ -1877,6 +1877,10 @@ class RemoteBridgeWorker:
 
     def _receive_https_exchange(self, client, endpoint, headers, token, capabilities, pending_results) -> None:
         from .gnm_jobs_r7 import capability as installed_gnm
+        from .linked_release import report as linked_release_report
+        # Missing feature projection leaves identity unknown. GNM reports independently.
+        if capabilities:
+            capabilities = {**capabilities, "linked_release": linked_release_report()}
         capabilities = {**capabilities, **installed_gnm()}
         response = client.post(
             endpoint,
